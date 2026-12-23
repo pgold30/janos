@@ -333,7 +333,56 @@ describe('schema-aware migration', () => {
     assert.equal(output[1].apiVersion, 'admissionregistration.k8s.io/v1');
     assert.equal(output[2].apiVersion, 'authentication.k8s.io/v1');
     assert.equal(output[3].apiVersion, 'storage.k8s.io/v1');
-    assert.equal(output[4].apiVersion, 'resource.k8s.io/v1');
+    assert.equal(output[4].apiVersion, 'resource.k8s.io/v1beta1'); // Device requests need structural review.
     assert.equal(output[5].apiVersion, 'resource.k8s.io/v1');
   });
+});
+
+it('does not invent a selector from a workload name or edit another API group', () => {
+  for (const apiVersion of ['extensions/v1beta1', 'apps/v1', 'custom.example/v1']) {
+    const input = { kind: 'Deployment', apiVersion, metadata: { name: 'api' }, spec: {} };
+    const events = [];
+    migration.parseDocs([input], { reporter: event => events.push(event.type) });
+    assert.equal(input.apiVersion, apiVersion);
+    assert.deepEqual(input.spec, {});
+    assert.deepEqual(events, apiVersion === 'custom.example/v1' ? [] : ['manual']);
+  }
+});
+
+it('upgrades beta OS and architecture node selectors and blocks conflicting labels atomically', () => {
+  const deployment = nodeSelector => ({
+    apiVersion: 'extensions/v1beta1', kind: 'Deployment',
+    spec: { template: { metadata: { labels: { app: 'web' } }, spec: { nodeSelector } } },
+  });
+  const { result } = migrate(deployment({
+    'beta.kubernetes.io/os': 'linux', 'beta.kubernetes.io/arch': 'arm64', pool: 'app',
+  }));
+  assert.deepEqual(result.spec.template.spec.nodeSelector, {
+    'kubernetes.io/os': 'linux', 'kubernetes.io/arch': 'arm64', pool: 'app',
+  });
+  const conflict = deployment({ 'beta.kubernetes.io/os': 'linux', 'kubernetes.io/os': 'windows' });
+  const original = JSON.stringify(conflict);
+  assert.equal(migrate(conflict).events[0].type, 'manual');
+  assert.equal(JSON.stringify(conflict), original);
+});
+
+it('preserves flush-left sequences and container comments when adding a selector', () => {
+  const yaml = require('./yaml');
+  const containers = '      containers:\n      - name: frontend # app\n        image: example:v1\n';
+  const input = 'apiVersion: extensions/v1beta1\nkind: Deployment\nspec:\n  template:\n    metadata:\n      labels: {app: web}\n    spec:\n' + containers;
+  const output = yaml.dumpDocuments(migration.parseDocs(yaml.parseDocuments(input), { reporter() {} }));
+  assert.ok(output.includes(containers));
+  assert.equal(yaml.parseDocuments(output)[0].toJS().spec.selector.matchLabels.app, 'web');
+});
+
+it('keeps mixed container indentation, comments and CRLF in a migration patch', () => {
+  const yaml = require('./yaml');
+  const containers = '      containers:\r\n      - name: app # owner\r\n        ports:\r\n          - containerPort: 8080\r\n';
+  const source = 'apiVersion: extensions/v1beta1 # old\r\nkind: Deployment\r\nspec:\r\n  template:\r\n    metadata: {labels: {app: web}}\r\n    spec:\r\n' +
+    containers + '      nodeSelector:\r\n        beta.kubernetes.io/os: linux # target\r\n';
+  const docs = migration.parseDocs(yaml.parseDocuments(source), { reporter() {} });
+  const result = yaml.dumpMigration(docs, source);
+  assert.ok(result.includes(containers));
+  assert.ok(result.includes('kubernetes.io/os: linux # target\r\n'));
+  assert.deepEqual(yaml.parseDocuments(result)[0].toJS(), docs[0].toJS());
 });

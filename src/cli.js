@@ -43,7 +43,7 @@ Core Options:
   -i, --interactive             Interactive mode: confirm each file modification (y/n/d/a/q)
       --stdin                   Read manifests from standard input (pipe)
   -n, --dry-run                 Preview changes without modifying files
-      --diff                    Show unified color diff of changes
+      --diff                    Preview a unified diff without writing manifests
   -c, --check                   CI mode: exit 1 if any files need migration, 0 if clean
 
 Advanced Options:
@@ -53,7 +53,8 @@ Advanced Options:
       --fail-on <level>         With --audit --check: fail on "deprecated" (default) or "removed" only
       --include-ecosystem       Include built-in ecosystem CRD rules (cert-manager, Istio, Traefik, ESO, Kyverno)
       --config <file>           Path to .janos.yaml config/custom rules file (auto-detected if present)
-      --validate                Validate migrated manifests via 'kubectl apply --dry-run=server'
+      --validate-offline        Check plain YAML against bundled target schemas (-f/-d)
+      --validate                Server dry-run before each changed YAML file is written (-f/-d)
       --format <format>         Output format: table (default), markdown, json, sarif, or annotations
       --output-file <file>      Write audit report directly to a file
       --ingress-to-gateway      Translate Ingress manifests to Gateway API (HTTPRoute)
@@ -153,6 +154,7 @@ function parseArgs(inputArgv) {
     'fail-on': { type: 'string' },
     'include-ecosystem': { type: 'boolean', default: false },
     config: { type: 'string' },
+    'validate-offline': { type: 'boolean', default: false },
     validate: { type: 'boolean', default: false },
     'output-file': { type: 'string' },
     'target-version': { type: 'string' },
@@ -197,7 +199,7 @@ function parseArgs(inputArgv) {
   const result = {
     file: (values.file && values.file !== '-') ? path.resolve(BASE_DIR, values.file) : undefined,
     dir: values.dir ? path.resolve(BASE_DIR, values.dir) : undefined,
-    interactive: Boolean(values.interactive),
+    interactive: Boolean(values.interactive && !values.diff),
     stdin: isStdin,
     cluster: isCluster,
     clusterScoped: Boolean(values['cluster-scoped']),
@@ -208,7 +210,7 @@ function parseArgs(inputArgv) {
     chart: chartTarget ? path.resolve(BASE_DIR, chartTarget) : undefined,
     kustomize: values.kustomize ? path.resolve(BASE_DIR, values.kustomize) : undefined,
     values: values.values ? path.resolve(BASE_DIR, values.values) : undefined,
-    dryRun: Boolean(values['dry-run']),
+    dryRun: Boolean(values['dry-run'] || values.diff),
     diff: Boolean(values.diff),
     check: Boolean(values.check),
     audit: isAudit,
@@ -217,6 +219,7 @@ function parseArgs(inputArgv) {
     failOn: values['fail-on'] ? values['fail-on'].toLowerCase() : undefined,
     includeEcosystem: Boolean(values['include-ecosystem']),
     config: values.config ? path.resolve(BASE_DIR, values.config) : undefined,
+    validateOffline: Boolean(values['validate-offline']),
     validate: Boolean(values.validate),
     outputFile: values['output-file'] ? path.resolve(BASE_DIR, values['output-file']) : undefined,
     targetVersion: values['target-version'],

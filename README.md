@@ -1,69 +1,215 @@
 <div align="center">
 
-<img src="assets/logo.png" alt="Janos Logo" width="220" />
+<img src="assets/logo.png" alt="Janos" width="160" />
 
 # Janos
 
-**Audit, preview, and migrate Kubernetes manifests**
+**Turn Kubernetes API upgrades into reviewable pull requests**
 
-[npm package](https://www.npmjs.com/package/@pgold30/janos) · [Before/after examples](examples/README.md)
-
-*Audit deprecated Kubernetes APIs in manifests or live clusters, upgrade supported manifests, and generate Gateway API resources from Ingress definitions. Review the diff before applying a migration.*
+[Quick start](#quick-start) · [Real diffs](#what-changes-in-git) · [Compare tools](#which-tool-should-i-use) · [Automated PRs](#automated-upgrade-pull-requests) · [Offline validation](#validate-offline)
 
 [![CI](https://github.com/pgold30/janos/actions/workflows/ci.yml/badge.svg)](https://github.com/pgold30/janos/actions/workflows/ci.yml)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D18.0.0-brightgreen.svg)](https://nodejs.org/)
+[![Live Kubernetes](https://github.com/pgold30/janos/actions/workflows/live.yml/badge.svg)](https://github.com/pgold30/janos/actions/workflows/live.yml)
+[![npm](https://img.shields.io/npm/v/@pgold30/janos)](https://www.npmjs.com/package/@pgold30/janos)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE.md)
-[![Contributor Covenant](https://img.shields.io/badge/Contributor%20Covenant-v2.1-ff69b4.svg)](CODE_OF_CONDUCT.md)
 
 </div>
 
----
+When your cluster upgrade is blocked by deprecated APIs, someone still has to change the YAML in Git. Janos finds affected resources, edits the supported ones and explains which decisions need a human. Run it locally or let GitHub Actions open a PR for your team to review.
 
-> **Why Janos?**
->
-> In Roman mythology, **Janus** (Janos) is the god of transitions, doors, and passages — with two faces looking simultaneously into the past and into the future.
->
-> When upgrading Kubernetes clusters, deprecated and removed APIs inevitably break deployments. Running manual find-and-replace across hundreds of GitOps repositories or Helm manifests is tedious, error-prone, and destroys your comments.
->
-> **Janos bridges the gap**: it audits source manifests, previews supported migrations, and applies changes across a directory with target version gating. When a safe conversion needs information Janos cannot infer, it leaves the resource unchanged and reports the required manual work. It can also generate a starter Gateway API `HTTPRoute` from an Ingress. Its YAML parser retains comments on unchanged nodes, but structural transforms can rewrite formatting or comments within replaced sections. Always review the preview diff.
+## Quick start
 
----
-
-## Where Janos fits
-
-> *Pluto and Kube No Trouble tell you what will break. `kubectl-convert` strips your comments and converts one object at a time. **Janos** audits, previews diffs, safely migrates your GitOps source files in-place while preserving comments, blocks ambiguous upgrades instead of guessing, and enforces the result in CI.*
-
-| Capability | **Janos v3** | [Pluto](https://pluto.docs.fairwinds.com/) | [kubent](https://github.com/doitintl/kube-no-trouble) | [kubectl-convert](https://kubernetes.io/docs/reference/using-api/deprecation-guide/) | [ingress2gateway](https://github.com/kubernetes-sigs/ingress2gateway) |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **In-place manifest migration** (not just detection) | ✅ | ❌ | ❌ | ⚠️ Single-object stdout | ❌ Gateway only |
-| **Preserves YAML comments on unchanged nodes** | ✅ | N/A | N/A | ❌ Strips comments | ❌ |
-| **Blocks unsafe semantic changes** (empty PDB `{}`, CRD without schema, unknown webhook `sideEffects`) | ✅ | ❌ | ❌ | ❌ | N/A |
-| **Target-version gating & `--fail-on removed\|deprecated`** | ✅ | ✅ (audit only) | ✅ (audit only) | ❌ | ❌ |
-| **Unrendered Helm template migration** (keeps `{{ ... }}` intact) | ✅ | ❌ | ❌ | ❌ | ❌ |
-| **Kustomize & Helm chart rendering** (`--kustomize`, `--chart`) | ✅ | ⚠️ Via pipe | ❌ | ❌ | ❌ |
-| **Live cluster + cluster-scoped + Helm v3 release auditing** | ✅ | ✅ | ✅ | ❌ | ✅ (Ingress only) |
-| **Ecosystem CRDs & custom `.janos.yaml` rules** | ✅ | ✅ (audit only) | ❌ | ❌ | ❌ |
-| **Server dry-run validation** (`--validate`) | ✅ | ❌ | ❌ | ❌ | ❌ |
-| **Interactive per-file diff/approval** (`-i`: `y/n/d/a/q`) | ✅ | ❌ | ❌ | ❌ | ❌ |
-| **GitOps provenance & blame hygiene** (`--annotate`, `--git-blame-ignore`) | ✅ | ❌ | ❌ | ❌ | ❌ |
-| **SARIF 2.1.0 + GitHub Actions line-level annotations** | ✅ | ❌ | ❌ | ❌ | ❌ |
-
-Janos is built for teams that own GitOps manifests and want one reviewable workflow: **audit → dry-run diff → migrate → validate → CI check**. For deep live-cluster Helm history or controller-specific Gateway provider policies, pair Janos with Pluto/kubent and `ingress2gateway`.
-
-See the [before/after gallery](examples/README.md) for reproducible conversions, manual cases, and a target-cluster server dry-run command.
-
----
-
-## ⚡ Quick Start: How to Use
-
-Install Janos from npm, then run the commands below in the directory containing your manifests:
+With Node.js 18 or newer, try these two read-only commands in a repository with manifests under `./k8s`.
 
 ```sh
-npm install --global @pgold30/janos@3.0.0
-janos --version
+npm install --global @pgold30/janos@3.1.0
+janos --audit -d ./k8s --target-version 1.36
+janos --diff -d ./k8s --target-version 1.36 --validate-offline
 ```
 
-For a one-off run without a global install, use `npm exec --yes --package=@pgold30/janos@3.0.0 -- janos --audit -d ./k8s`. You can also install directly from this repository with `npm install --global github:pgold30/janos`.
+Choose your target version. The audit labels each finding **MIGRATE**, **MANUAL** or **DEFER**. For a reviewed local migration, replace `--diff` with `--interactive`. A plain `janos -d ./k8s` writes changes in place and attempts all supported migrations.
+
+**Try the included example.** Run `npm ci` in a checkout, then `node bin/janos.js --diff -d examples/hpa --target-version 1.36 --validate-offline`. No cluster credentials are needed.
+
+## What changes in Git
+
+### A Deployment from Sock Shop
+
+Janos opened a PR against a private copy of [these historical Sock Shop manifests](https://github.com/microservices-demo/microservices-demo/tree/9fc41a293ad86cdfaf46abf991cd24b04cf7c238/deploy/kubernetes/manifests). This is the actual [front-end Deployment](https://github.com/microservices-demo/microservices-demo/blob/9fc41a293ad86cdfaf46abf991cd24b04cf7c238/deploy/kubernetes/manifests/front-end-dep.yaml) patch. The new selector comes from the existing pod labels. The container configuration stays intact.
+
+```diff
+@@ -1,10 +1,13 @@
+ ---
+-apiVersion: extensions/v1beta1
++apiVersion: apps/v1
+ kind: Deployment
+ metadata:
+   name: front-end
+   namespace: sock-shop
+ spec:
++  selector:
++    matchLabels:
++      name: front-end
+   replicas: 1
+   template:
+     metadata:
+@@ -46,4 +49,4 @@ spec:
+           initialDelaySeconds: 30
+           periodSeconds: 3
+       nodeSelector:
+-        beta.kubernetes.io/os: linux
++        kubernetes.io/os: linux
+```
+
+The first implementation produced 933 added and deleted lines across 18 files, mostly from reformatting. The final patch had **98 additions and 37 deletions** for the same 18 Deployments. Running the Action again left the existing PR unchanged.
+
+### A HorizontalPodAutoscaler
+
+Changing the API version alone leaves the CPU target in the old layout. The [tested HPA example](examples/hpa/legacy.yaml) keeps the 70% target and moves it into the structure expected by `autoscaling/v2`.
+
+```diff
+@@ -1,4 +1,4 @@
+-apiVersion: autoscaling/v2beta1
++apiVersion: autoscaling/v2
+ kind: HorizontalPodAutoscaler
+ metadata:
+   name: web
+@@ -13,4 +13,6 @@ spec:
+     - type: Resource
+       resource:
+         name: cpu
+-        targetAverageUtilization: 70
++        target:
++          type: Utilization
++          averageUtilization: 70
+```
+
+### When Janos stops
+
+An empty `spec.selector: {}` in a `policy/v1beta1` PodDisruptionBudget selects zero pods. In `policy/v1` it selects every pod in the namespace. Janos flags the resource for manual review and leaves it unchanged. The PR workflow sets aside the whole file. See the [Kubernetes migration guide](https://kubernetes.io/docs/reference/using-api/deprecation-guide/#poddisruptionbudget-v125).
+
+## Which tool should I use?
+
+**Choose Janos when you own the YAML in Git and want a patch your team can review.** For other tasks, these tools fit different parts of an upgrade.
+
+| Tool | Best fit | What you get | Where Janos fits |
+| --- | --- | --- | --- |
+| **Janos** | Upgrade Git-tracked manifests for a Kubernetes target | Local diff, in-place edits or a validated GitHub PR | Built-in rules can change fields and API versions. Ambiguous changes go to review. |
+| [Pluto](https://pluto.docs.fairwinds.com/advanced/) | Check deprecations against independent component versions | Findings for configured targets | Use Pluto for component-specific checks and Janos to edit supported source files. |
+| [Kube No Trouble](https://github.com/doitintl/kube-no-trouble) | Investigate deployed resources and Helm release evidence | A cluster deprecation inventory | Locate the owning repository, then use Janos to propose the source change. |
+| [Kubeconform](https://github.com/yannh/kubeconform#overriding-schemas-location) | Validate manifests against custom or remote schemas | Schema validation results | Janos bundles Kubernetes 1.34–1.36 schemas. Use Kubeconform for additional CRD schemas. |
+| [kubectl convert](https://kubernetes.io/docs/reference/using-api/deprecation-guide/#migrate-to-non-deprecated-apis) | Convert an object to a specified API version | Converted manifest output | Janos scans a directory, groups changes for review and checks pending work in CI. |
+| [ingress2gateway](https://github.com/kubernetes-sigs/ingress2gateway) | Translate controller-specific Ingress features | Gateway API resources and translation diagnostics | Janos generates starter routes. Use a provider-aware conversion for controller-specific behavior. |
+| [Helm mapkubeapis](https://github.com/helm/helm-mapkubeapis) | Repair stored Helm release metadata | Updated Helm release history | Janos can audit rendered charts and edit some literal template versions. It does not repair release history. |
+
+Janos uses one Kubernetes target. Gateway API and ecosystem CRDs have independent release schedules, so check the versions installed in your cluster. The PR Action works on tracked plain YAML. Render Helm templates and Kustomize overlays separately when you need to inspect their final output.
+
+## Evidence and limits
+
+| Test | Result | What it establishes |
+| --- | --- | --- |
+| [Five public repositories](scripts/check-real-manifests.js) | 296 files, 22 edited resources, zero second-run edits | All 22 changed resources passed offline checks. Four files retained unrelated ConfigMap errors. Five malformed files were reported. |
+| Sock Shop GitHub Action | One PR, 18 changed files, zero duplicate PRs | The bot created and refreshed a PR on an isolated copy. No upstream project was changed. |
+| [Live Kubernetes matrix](https://github.com/pgold30/janos/actions/runs/51381890793) | Kubernetes 1.34, 1.35 and 1.36 | Each API server accepted 37 resources in dry-run and rejected an invalid CronJob. A separate smoke Deployment rolled out successfully. |
+
+The historical Sock Shop images were never run. Check your own admission policies and workload behavior before deploying. [Reproduce the field test](#reproduce-the-field-test) or [inspect the live checks](#live-kubernetes-checks).
+
+## Read the audit report
+
+From a checkout of this branch with Node.js 18 or newer, run the following commands. The examples stay unchanged.
+
+```sh
+npm ci
+node bin/janos.js --audit -d examples --target-version 1.25
+node bin/janos.js --diff -d examples --target-version 1.25
+```
+
+The [six example files](examples/README.md) include two current manifests and four findings.
+
+| Finding | Action | What to review |
+| --- | --- | --- |
+| CronJob | MIGRATE | Check the change to `batch/v1` and the retained comment. |
+| HorizontalPodAutoscaler | MIGRATE | Check the new metric target in `autoscaling/v2`. |
+| CustomResourceDefinition | MANUAL | Supply a structural schema for each version. |
+| PodSecurityPolicy | MANUAL | Choose an admission policy. There is no direct replacement API. |
+
+Run the audit again with `--target-version 1.24`. The CronJob now shows **DEFER** because its API is still served at that target. Without an explicit target, Janos attempts all supported migrations. Status uses 1.36 as the default reference. **MIGRATE** means Janos has an edit to propose. Validate the output against your target cluster before deploying.
+
+## Validate offline
+
+Preview a migration and validate its proposed output without writing files or contacting a cluster.
+
+```sh
+node bin/janos.js -d examples/cronjob --target-version 1.36 --validate-offline --diff
+node bin/janos.js -f examples/hpa/migrated.yaml --target-version 1.36 --validate-offline --check
+```
+
+For plain YAML files and directories, `--validate-offline` checks proposed output and unchanged resources with the [bundled strict schemas](src/schemas/README.md). Select **1.34**, **1.35** or **1.36**. Patch targets use the corresponding minor's .0 snapshot. Unknown resource types, including custom resources without bundled schemas, unsupported targets, malformed fields and manual migrations fail the command. No schema downloads or kubectl installation are needed after installing dependencies.
+
+Use `--diff` or `--dry-run` for a read-only preview. Use `--check` to also fail on pending edits. Without these flags the CLI writes files after they pass, one file at a time. Schema checks cover required fields, types and unknown fields where the schema disallows them. They cannot establish admission policy, runtime behavior, field immutability or all semantic constraints. Format annotations are not enforced. For a cluster check, add `--validate` with a trusted kubeconfig.
+
+## Automated upgrade pull requests
+
+Copy this workflow into `.github/workflows/janos.yml` in the repository that owns your manifests. Change `deploy/k8s` and the target to match that repository. It previews on manual runs by default and proposes changes on Mondays. To try it without writes, remove the schedule and set permissions to `contents: read` until ready.
+
+```yaml
+name: Kubernetes upgrade
+on:
+  schedule:
+    - cron: '17 8 * * 1'
+  workflow_dispatch:
+    inputs:
+      preview:
+        description: Preview without creating a PR
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  pull-requests: write
+concurrency: janos-upgrade
+
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: pgold30/janos/upgrade-pr@b7ed35680f1b1b32c70a5a89f05a4fb2337204ab
+        with:
+          path: deploy/k8s
+          target-version: '1.36'
+          preview: ${{ github.event_name == 'workflow_dispatch' && inputs.preview }}
+```
+
+The [upgrade Action](upgrade-pr/action.yml) needs a clean checkout. It processes tracked YAML under a relative directory using built-in migration rules and the directory's ignore patterns. Use letters, digits, underscores, literal plus signs (as in `deploy/1.8+`), dots and hyphens in paths, starting each segment with a letter, digit or underscore. Symlinked directories, custom migration rules and unrendered Helm edits are excluded. If a file needs manual work, the entire file is set aside and listed in the job summary.
+
+The planner checks every resource in each proposed file before writing. An invalid **edited resource**, an unknown schema or a changed resource count blocks the batch. If an invalid resource has exactly the same parsed value at the same position in the original file, the Action reports the existing issue and allows independent edits. For example, an unchanged ConfigMap with an empty `data:` field can be flagged while a webhook in the same file is upgraded. The standalone `--validate-offline` command still fails that whole file.
+
+The planner skips malformed files, reports parser codes and line numbers when available, and continues scanning. It fails if every scanned file is malformed. A directory `--audit` also continues, retains findings from readable manifests, and exits nonzero for an incomplete scan. JSON reports include an `errors` array for skipped files. `filesScanned` counts successfully audited files.
+
+A clean run with no edits creates no PR. Otherwise the Action uses [create-pull-request](https://github.com/peter-evans/create-pull-request) to create or update one branch per target and directory. It never merges or deploys. Outputs are `changed-files`, `skipped-files`, `existing-errors` (affected unchanged resources in proposed files) and `pull-request-url`.
+
+Write mode only runs on scheduled or manual default-branch events. Keep the write-capable workflow restricted to trusted code. For the default token, enable **Allow GitHub Actions to create and approve pull requests** in the consuming repository's Actions settings if permitted. See [GitHub's workflow permissions](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository). The Action only creates or updates PRs. If your organization requires a separate identity, supply a scoped GitHub App installation token through the `token` input.
+
+## Reproduce the field test
+
+From a checkout with dependencies installed, run `node scripts/check-real-manifests.js`. This optional test uses Git and network access to fetch [five pinned public repositories](scripts/check-real-manifests.js) into disposable directories. It checks the Kubernetes 1.36 audit, PR preview, actual local edits and repeat runs. It never pushes to those repositories.
+
+Across 296 YAML files, the test expects 22 validated resource edits. Eighteen edited files pass whole-file checks. Four ingress-nginx files retain an existing ConfigMap issue. The audit reports five malformed files in the Kubernetes examples archive. No second run should produce edits. These checks do not test cluster admission or deployment.
+
+## Live Kubernetes checks
+
+The [admission and rollout workflow](.github/workflows/live.yml) starts independent kind clusters for Kubernetes 1.34, 1.35 and 1.36. It migrates 18 Deployments in a [pinned Sock Shop snapshot](https://github.com/microservices-demo/microservices-demo/tree/9fc41a293ad86cdfaf46abf991cd24b04cf7c238/deploy/kubernetes/manifests), checks all 37 resources by server dry-run and verifies that a rejected CronJob leaves the source untouched. Only a separate smoke Deployment runs, using the cluster's preloaded pause image.
+
+Create the required namespaces before validating a multi-file application. A server dry-run of a Namespace does not create it for the next request. The summary counts offline checks, server dry-runs and file failures separately.
+
+For legacy workloads moving to `apps/v1`, Janos also upgrades `beta.kubernetes.io/os` and `beta.kubernetes.io/arch` in the pod template's node selector. Conflicting old and new values require review. For simple workloads, Janos verifies that a focused text edit produces exactly the planned YAML values before using it.
+
+## CLI workflows
+
+The commands below use the installed CLI. For a one-off run, use `npm exec --yes --package=@pgold30/janos@3.1.0 -- janos --audit -d ./k8s`. From source, run `npm ci` and substitute `node bin/janos.js` for `janos`.
 
 ### 1. Audit for Deprecated APIs (Read-Only)
 Find out what will break in your repository or running cluster without changing a single file:
@@ -95,12 +241,7 @@ janos --audit -d ./k8s --format sarif --output-file janos.sarif
 
 Cluster mode queries workload, networking, RBAC, and coordination kinds through `kubectl`. Add `--cluster-scoped` to also audit cluster-scoped resources (CRDs, Webhooks, IngressClasses, PriorityClasses, StorageClasses, ClusterRoles/Bindings, FlowSchemas, PriorityLevelConfigurations), skipping any kind that is unavailable or restricted by RBAC without aborting the scan. For each returned resource it prefers a matching `kubectl.kubernetes.io/last-applied-configuration` manifest, then falls back to the served API if that annotation is missing or invalid. Add `--helm-releases` to also decode deployed Helm v3 release Secrets (`sh.helm.release.v1.*`) for original rendered manifests. Reports show the coverage counts; a served API cannot establish which version was originally applied. Use `--cluster --audit --check --require-original` to fail when any original manifest is unavailable.
 
-Example audit report output with severity tags:
-
-| Kind | Name | Namespace | Current API | Target API | Removed In | Status | File |
-| :--- | :--- | :--- | :--- | :--- | :---: | :---: | :--- |
-| Ingress | `web-ingress` | `default` | `extensions/v1beta1` | **`networking.k8s.io/v1`** | **v1.22** | 🔴 REMOVED | `k8s/ingress.yaml` |
-| CronJob | `cleanup` | `prod` | `batch/v1beta1` | **`batch/v1`** | **v1.25** | 🟡 DEPRECATED | `k8s/cron.yaml` |
+Use `--format json` for the per-finding `action`, optional manual `reason`, and source `line` when available. `--audit --check` evaluates API status. A migration `--check` evaluates pending edits and manual work. To gate CI on removals alone, set an explicit target and use `--audit --check --fail-on removed`.
 
 ### 2. Preview Changes with Colored Diff (`--diff`)
 See the exact unified diff before modifying anything:
@@ -120,6 +261,8 @@ janos -d ./k8s -i
 # Option C: Migrate and validate against a test cluster via server dry-run:
 janos -d ./k8s --validate
 ```
+
+**Validation is per file.** For plain YAML migrations with `-f` or `-d`, `--validate` sends the entire changed file to the selected Kubernetes API server using [server dry-run](https://kubernetes.io/docs/reference/kubectl/generated/kubectl_apply/). A rejected file stays untouched. Earlier successful writes remain. Preview with `--dry-run --validate` first. Use a trusted kubeconfig. Unrendered templates, generated Gateway output, audit, stdin, chart, Kustomize and live cluster modes do not support this flag.
 
 *In interactive mode (`-i`), Janos prompts for each changed file (`[y]es, [n]o, [d]iff, [a]ll, [q]uit`). Resources requiring manual migration are reported and left unchanged; `--check` exits nonzero for them.*
 
@@ -252,21 +395,21 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Audit Kubernetes Manifests
-        uses: pgold30/janos@v3.0.0
+        uses: pgold30/janos@b7ed35680f1b1b32c70a5a89f05a4fb2337204ab
         with:
           path: './k8s'
           args: '--audit --format markdown'
           check: 'true'
           target-version: '1.25'
 ```
-*Janos emits GitHub Actions warning annotations with line numbers and writes markdown reports to the job summary. Pass `args: '--audit --format sarif --output-file janos.sarif'` to upload findings to GitHub Code Scanning. The action installs its Node dependency when it runs. `args` accepts whitespace-separated flags and values; paths with spaces belong in the dedicated `path`, `chart`, `kustomize`, or `values` inputs.*
+*Janos emits GitHub Actions warning annotations with line numbers and writes markdown reports to the job summary. Pass `args: '--audit --format sarif --output-file janos.sarif'` to generate a report for a separate code-scanning upload step. The Action installs its Node dependencies when it runs. `args` accepts whitespace-separated flags and values; paths with spaces belong in the dedicated `path`, `chart`, `kustomize`, or `values` inputs.*
 
 ### 4. 🪝 Pre-commit Hook Integration
 Block deprecated manifests from ever being committed to git. Add to `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/pgold30/janos
-    rev: v3.0.0
+    rev: b7ed35680f1b1b32c70a5a89f05a4fb2337204ab
     hooks:
       - id: janos-audit     # Read-only verification before commit
       # - id: janos-migrate # Or auto-migrate in-place before commit
@@ -290,13 +433,13 @@ janos --audit -d ./k8s --format markdown --output-file audit-report.md
 ```
 
 ### 6. 🐳 Docker (`ghcr.io`)
-For CI runners without Node.js:
+For CI runners without Node.js, use the [release container](https://github.com/pgold30/janos/pkgs/container/janos).
 ```sh
 # Audit manifests from container (mount local directory):
-docker run --rm -v $(pwd)/k8s:/var/janos ghcr.io/pgold30/janos:3.0.0 --audit -d /var/janos
+docker run --rm -v $(pwd)/k8s:/var/janos ghcr.io/pgold30/janos:3.1.0 --audit -d /var/janos
 
 # Audit running cluster from container (mount kubeconfig):
-docker run --rm -v ~/.kube:/home/node/.kube:ro ghcr.io/pgold30/janos:3.0.0 --cluster --audit
+docker run --rm -v ~/.kube:/home/node/.kube:ro ghcr.io/pgold30/janos:3.1.0 --cluster --audit
 ```
 
 ---
@@ -314,7 +457,7 @@ Core Options:
   -i, --interactive             Interactive mode: confirm each file modification (y/n/d/a/q)
       --stdin                   Read manifests from standard input (pipe)
   -n, --dry-run                 Preview changes without modifying files
-      --diff                    Show unified color diff of changes
+      --diff                    Preview a unified diff without writing manifests
   -c, --check                   CI mode: exit 1 if any files need migration, 0 if clean
 
 Audit & Filter Options:
@@ -324,7 +467,8 @@ Audit & Filter Options:
       --fail-on <level>         With --audit --check: fail on "deprecated" (default) or "removed" only
       --include-ecosystem       Include built-in ecosystem CRD rules (cert-manager, Istio, Traefik, ESO, Kyverno)
       --config <file>           Path to .janos.yaml config/custom rules file (auto-detected if present)
-      --validate                Validate migrated manifests via 'kubectl apply --dry-run=server'
+      --validate-offline        Check plain YAML against bundled target schemas (-f/-d)
+      --validate                Server dry-run before each changed YAML file is written (-f/-d)
       --format <format>         Output format: table (default), markdown, json, sarif, or annotations
       --output-file <file>      Write audit report directly to a file
 
@@ -359,14 +503,14 @@ General & CI:
 
 ---
 
-## 📋 Supported API Migrations (v1.16 – v1.35+)
+## 📋 Supported API Migrations
 
 | Resource Kind | Deprecated / Removed Versions | Target Version | Removed In | Transformation Details |
 | :--- | :--- | :--- | :---: | :--- |
-| **Deployment** | `extensions/v1beta1`, `apps/v1beta1`, `apps/v1beta2` | `apps/v1` | 1.16 | Generates required `spec.selector` if missing |
-| **DaemonSet** | `extensions/v1beta1`, `apps/v1beta2` | `apps/v1` | 1.16 | Generates required `spec.selector` if missing |
-| **StatefulSet** | `apps/v1beta1`, `apps/v1beta2` | `apps/v1` | 1.16 | Generates required `spec.selector` if missing |
-| **ReplicaSet** | `extensions/v1beta1`, `apps/v1beta1`, `apps/v1beta2` | `apps/v1` | 1.16 | Generates required `spec.selector` if missing |
+| **Deployment** | `extensions/v1beta1`, `apps/v1beta1`, `apps/v1beta2` | `apps/v1` | 1.16 | Infers missing selectors from pod template labels or requests review |
+| **DaemonSet** | `extensions/v1beta1`, `apps/v1beta2` | `apps/v1` | 1.16 | Infers missing selectors from pod template labels or requests review |
+| **StatefulSet** | `apps/v1beta1`, `apps/v1beta2` | `apps/v1` | 1.16 | Infers missing selectors from pod template labels or requests review |
+| **ReplicaSet** | `extensions/v1beta1`, `apps/v1beta1`, `apps/v1beta2` | `apps/v1` | 1.16 | Infers missing selectors from pod template labels or requests review |
 | **NetworkPolicy** | `extensions/v1beta1` | `networking.k8s.io/v1` | 1.16 | API version update |
 | **Role / ClusterRole** | `rbac.authorization.k8s.io/v1alpha1`, `v1beta1` | `rbac.authorization.k8s.io/v1` | 1.17 / 1.22 | Full RBAC v1 migration |
 | **RoleBinding / ClusterRoleBinding** | `rbac.authorization.k8s.io/v1alpha1`, `v1beta1` | `rbac.authorization.k8s.io/v1` | 1.17 / 1.22 | Full RBAC v1 migration |
@@ -390,11 +534,11 @@ General & CI:
 | **HorizontalPodAutoscaler** | `autoscaling/v2beta1`, `v2beta2` | `autoscaling/v2` | 1.25 / 1.26 | Converts supported metric sources (including `v2beta1` `Object` `averageValue`) and checks target values |
 | **CSIStorageCapacity** | `storage.k8s.io/v1beta1` | `storage.k8s.io/v1` | 1.27 | Storage v1 migration |
 | **FlowSchema / PriorityLevelConfig** | `flowcontrol.apiserver.k8s.io/v1beta1..3` | `flowcontrol.apiserver.k8s.io/v1` | 1.26–1.32 | Renames `spec.limited.assuredConcurrencyShares` → `nominalConcurrencyShares` |
-| **SelfSubjectReview** | `authentication.k8s.io/v1alpha1`, `v1beta1` | `authentication.k8s.io/v1` | 1.28 / 1.32 | Authentication v1 migration |
+| **SelfSubjectReview** | `authentication.k8s.io/v1alpha1`, `v1beta1` | `authentication.k8s.io/v1` | 1.28 / 1.33 | Authentication v1 migration |
 | **ValidatingAdmissionPolicy / Binding** | `admissionregistration.k8s.io/v1alpha1`, `v1beta1` | `admissionregistration.k8s.io/v1` | 1.30 / 1.34 | Admission policy v1 migration |
-| **VolumeAttributesClass** | `storage.k8s.io/v1alpha1`, `v1beta1` | `storage.k8s.io/v1` | 1.34 / 1.36 | Storage v1 migration |
-| **Gateway / GatewayClass / HTTPRoute / GRPCRoute** | `gateway.networking.k8s.io/v1alpha2`, `v1beta1` | `gateway.networking.k8s.io/v1` | 1.31 / 1.34 | Gateway API v1 migration |
-| **ResourceClaim / DeviceClass / ResourceSlice** | `resource.k8s.io/v1alpha3`, `v1beta1` | `resource.k8s.io/v1` | 1.34 / 1.36 | Dynamic Resource Allocation (DRA) v1 migration |
+| **VolumeAttributesClass** | `storage.k8s.io/v1alpha1`, `v1beta1` | `storage.k8s.io/v1` | 1.34 / 1.37 | Storage v1 migration |
+| **Gateway / GatewayClass / HTTPRoute / GRPCRoute** | `gateway.networking.k8s.io/v1alpha2`, `v1beta1` | `gateway.networking.k8s.io/v1` | Heuristic | Check installed Gateway CRDs. GRPCRoute covers v1alpha2 only. |
+| **ResourceClaim / ResourceClaimTemplate / DeviceClass / ResourceSlice** | `resource.k8s.io/v1alpha3`, `v1beta1`, `v1beta2` | `resource.k8s.io/v1` | 1.34 / 1.38 / 1.39 | DeviceClass version update. Claims, templates and slices require manual review. |
 | **PodSecurityPolicy** | `extensions/v1beta1`, `policy/v1beta1` | Manual migration | 1.25 | Left unchanged; `--check` fails and points to Pod Security Admission |
 
 The schema checks above cover known breaking migration requirements; they do not replace validation against the target Kubernetes API server (for example, `kubectl apply --dry-run=server`). See [ROADMAP.md](ROADMAP.md) for upcoming validation work.

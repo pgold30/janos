@@ -1,0 +1,58 @@
+name: Janos upgrade pull request
+description: Preview or propose Kubernetes manifest changes after offline schema validation
+inputs:
+  path:
+    description: Relative directory of tracked plain YAML manifests
+    required: true
+  target-version:
+    description: Kubernetes minor version (1.34, 1.35 or 1.36)
+    required: true
+  preview:
+    description: Set to false on a trusted scheduled or manual default-branch run to open a PR
+    default: 'true'
+  token:
+    description: GitHub token for creating the upgrade branch and PR
+    default: ${{ github.token }}
+outputs:
+  changed-files:
+    description: Number of files with validated edits
+    value: ${{ steps.plan.outputs.count }}
+  skipped-files:
+    description: Number of files requiring manual review
+    value: ${{ steps.plan.outputs.skipped }}
+  existing-errors:
+    description: Number of unchanged resources with existing schema errors in proposed files
+    value: ${{ steps.plan.outputs.warnings }}
+  pull-request-url:
+    description: Pull request URL if created or updated
+    value: ${{ steps.pr.outputs.pull-request-url }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      with:
+        node-version: '22'
+        package-manager-cache: false
+    - name: Plan and validate manifest changes
+      id: plan
+      shell: bash
+      env:
+        JANOS_DIRECTORY: ${{ inputs.path }}
+        JANOS_TARGET: ${{ inputs.target-version }}
+        JANOS_PREVIEW: ${{ inputs.preview }}
+        JANOS_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        set -euo pipefail
+        npm ci --prefix "$GITHUB_ACTION_PATH/.." --ignore-scripts --no-audit --no-fund
+        node "$GITHUB_ACTION_PATH/prepare.js"
+    - name: Create or refresh the upgrade PR
+      id: pr
+      if: inputs.preview == 'false' && steps.plan.outputs.count != '0'
+      uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8
+      with:
+        token: ${{ inputs.token }}
+        branch: janos/k8s-${{ steps.plan.outputs.version }}/${{ inputs.path }}
+        add-paths: ${{ steps.plan.outputs.paths }}
+        commit-message: Upgrade Kubernetes manifests for ${{ steps.plan.outputs.version }}
+        title: Upgrade ${{ inputs.path }} for Kubernetes ${{ steps.plan.outputs.version }}
+        body: ${{ steps.plan.outputs.body }}
