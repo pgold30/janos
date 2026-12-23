@@ -83,18 +83,28 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           persist-credentials: false
-      - uses: pgold30/janos/upgrade-pr@75f3daa2ef7e1828335f1e899f4579b903565b90
+      - uses: pgold30/janos/upgrade-pr@e272693b4cd11876b4aa90e08dcc7985f20b0c03
         with:
           path: deploy/k8s
           target-version: '1.36'
           preview: ${{ github.event_name == 'workflow_dispatch' && inputs.preview }}
 ```
 
-The [upgrade Action](upgrade-pr/action.yml) needs a clean checkout. It processes tracked YAML under a relative directory using built-in migration rules and the directory's ignore patterns. Use letters, digits, underscores, dots and hyphens in paths, starting each segment with a letter, digit or underscore. Symlinked directories, custom migration rules and unrendered Helm edits are excluded. If a file needs manual work, the entire file is set aside and listed in the job summary.
+The [upgrade Action](upgrade-pr/action.yml) needs a clean checkout. It processes tracked YAML under a relative directory using built-in migration rules and the directory's ignore patterns. Use letters, digits, underscores, literal plus signs (as in `deploy/1.8+`), dots and hyphens in paths, starting each segment with a letter, digit or underscore. Symlinked directories, custom migration rules and unrendered Helm edits are excluded. If a file needs manual work, the entire file is set aside and listed in the job summary.
 
-Every proposed file must pass offline validation before any edits are written. A failing candidate stops the job. A clean run with no edits creates no PR. Otherwise the Action uses [create-pull-request](https://github.com/peter-evans/create-pull-request) to create or update one branch per target and directory, with a summary of the proposed and skipped files. It never merges or deploys. Outputs are `changed-files`, `skipped-files` and `pull-request-url`.
+The planner checks every resource in each proposed file before writing. An invalid **edited resource**, an unknown schema or a changed resource count blocks the batch. If an invalid resource has exactly the same parsed value at the same position in the original file, the Action reports the existing issue and allows independent edits. For example, an unchanged ConfigMap with an empty `data:` field can be flagged while a webhook in the same file is upgraded. The standalone `--validate-offline` command still fails that whole file.
+
+The planner skips malformed files, reports parser codes and line numbers when available, and continues scanning. It fails if every scanned file is malformed. A directory `--audit` also continues, retains findings from readable manifests, and exits nonzero for an incomplete scan. JSON reports include an `errors` array for skipped files. `filesScanned` counts successfully audited files.
+
+A clean run with no edits creates no PR. Otherwise the Action uses [create-pull-request](https://github.com/peter-evans/create-pull-request) to create or update one branch per target and directory. It never merges or deploys. Outputs are `changed-files`, `skipped-files`, `existing-errors` (affected unchanged resources in proposed files) and `pull-request-url`.
 
 Write mode only runs on scheduled or manual default-branch events. Keep the write-capable workflow restricted to trusted code. For the default token, enable **Allow GitHub Actions to create and approve pull requests** in the consuming repository's Actions settings if permitted. See [GitHub's workflow permissions](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository). The Action only creates or updates PRs. If your organization requires a separate identity, supply a scoped GitHub App installation token through the `token` input.
+
+## Reproduce the field test
+
+From a checkout with dependencies installed, run `node scripts/check-real-manifests.js`. This optional test uses Git and network access to fetch [five pinned public repositories](scripts/check-real-manifests.js) into disposable directories. It checks the Kubernetes 1.36 audit, PR preview, actual local edits and repeat runs. It never pushes to those repositories.
+
+Across 296 YAML files, the test expects 22 validated resource edits. Eighteen edited files pass whole-file checks. Four ingress-nginx files retain an existing ConfigMap issue. The audit reports five malformed files in the Kubernetes examples archive. No second run should produce edits. These checks do not test cluster admission or deployment.
 
 ## Where Janos fits
 
