@@ -68,3 +68,44 @@ it('emits action outputs and refuses writes from pull request events', t => {
   assert.equal(run().status, 0);
   assert.equal(git('diff', '--name-only').trim(), 'deploy/a.yaml');
 });
+
+it('accepts literal plus signs in tracked directories and files without allowing pathspecs', t => {
+  const { git, options } = checkout(t);
+  fs.mkdirSync(path.join(options.root, 'deploy/1.8+'));
+  git('mv', 'deploy/a.yaml', 'deploy/1.8+/a+b.yaml');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'versioned path');
+  for (const directory of ['deploy/1.8*', 'deploy/../deploy', 'deploy/1.8+\nother', 'deploy/[a]']) {
+    assert.throws(() => prepare({ ...options, directory }), /relative/);
+  }
+  assert.deepEqual(prepare({ ...options, preview: true }).paths, ['deploy/1.8+/a+b.yaml']);
+  const plan = prepare({ ...options, directory: 'deploy/1.8+' });
+  git('add', '--', ...plan.paths);
+  assert.equal(git('diff', '--cached', '--name-only').trim(), 'deploy/1.8+/a+b.yaml');
+});
+
+it('preserves invalid siblings and reports all malformed files without leaking values', t => {
+  const config = 'apiVersion: v1\nkind: ConfigMap\ndata:\n';
+  const broken = 'kind: Secret\nkind: PRIVATE_VALUE\n';
+  const { git, options } = checkout(t, {
+    'b.yaml': broken, 'c.yaml': broken, 'd.yaml': config + '---\n' + cron,
+  });
+  const plan = prepare(options);
+  assert.deepEqual(plan.paths, ['deploy/a.yaml', 'deploy/d.yaml']);
+  assert.deepEqual(plan.skipped.map(([file]) => file), ['deploy/b.yaml', 'deploy/c.yaml']);
+  assert.equal(plan.warnings.length, 1);
+  assert.match(plan.summary, /unchanged ConfigMap at \/data/);
+  assert.match(plan.summary, /DUPLICATE_KEY.*line 2/);
+  assert.doesNotMatch(plan.summary, /PRIVATE_VALUE/);
+  assert.equal(git('diff', '--name-only').trim(), 'deploy/a.yaml\ndeploy/d.yaml');
+  const docs = require('../src/yaml').parseDocuments(fs.readFileSync(path.join(options.root, 'deploy/d.yaml'), 'utf8'));
+  assert.equal(docs[0].toJS().data, null);
+  assert.equal(docs[1].toJS().apiVersion, 'batch/v1');
+});
+
+it('aggregates blocking failures after scanning and writes nothing', t => {
+  const bad = cron.replace('schedule:', 'typo:');
+  const { git, options } = checkout(t, { 'b.yaml': bad, 'c.yaml': 'a: [', 'd.yaml': bad });
+  assert.throws(() => prepare(options), error =>
+    ['b.yaml', 'c.yaml', 'd.yaml'].every(file => error.message.includes(file)));
+  assert.equal(git('diff'), '');
+});

@@ -143,6 +143,7 @@ function auditContent(content, sourceName = 'STDIN', options = {}) {
  */
 function auditFiles(filePaths, options = {}) {
   const allItems = [];
+  const errors = [];
   let totalDocsScanned = 0;
 
   for (const filePath of filePaths) {
@@ -152,23 +153,36 @@ function auditFiles(filePaths, options = {}) {
     try {
       result = auditContent(content, relPath, options);
     } catch (err) {
-      throw new Error(`Invalid YAML in ${relPath}: ${err.message}`);
+      const diagnostic = yaml.parseDiagnostic(err);
+      if (!diagnostic) throw err;
+      errors.push({ file: relPath, ...diagnostic });
+      continue;
     }
     totalDocsScanned += result.documentsScanned;
     allItems.push(...result.items);
   }
 
   return {
-    filesScanned: filePaths.length,
+    filesScanned: filePaths.length - errors.length,
+    ...(errors.length && { errors }),
     documentsScanned: totalDocsScanned,
     deprecatedCount: allItems.length,
     items: allItems,
   };
 }
 
+function incompleteAudit(report) {
+  if (!report.errors?.length) return '';
+  const lines = report.errors.map(({ file, line, message }) =>
+    `- ${file}${line ? ':' + line : ''} — ${message}`);
+  return ['Audit incomplete. Skipped ' + lines.length + ' malformed file(s).', ...lines].join('\n');
+}
+
 function formatAsciiTable(report) {
-  const coverage = formatCoverage(report);
+  const incomplete = incompleteAudit(report);
+  const coverage = formatCoverage(report) + (incomplete ? '\n\n' + incomplete : '');
   if (report.items.length === 0) {
+    if (incomplete) return incomplete;
     return '✔ No deprecated Kubernetes APIs detected across scanned files.' + coverage;
   }
 
@@ -233,8 +247,10 @@ function guidance(item) {
 }
 
 function formatMarkdownTable(report) {
-  const coverage = formatCoverage(report);
+  const incomplete = incompleteAudit(report);
+  const coverage = formatCoverage(report) + (incomplete ? '\n\n' + incomplete : '');
   if (report.items.length === 0) {
+    if (incomplete) return incomplete;
     return `### 🛡️ Janos Kubernetes Audit Report\n\nNo deprecated APIs were detected in the available sources across ${report.filesScanned} file(s).${coverage}`;
   }
 
@@ -277,11 +293,10 @@ function escapeGitHubMessage(value) {
 }
 
 function formatGitHubAnnotations(report) {
-  if (!report || !report.items || report.items.length === 0) {
-    return '';
-  }
-
-  return report.items
+  if (!report) return '';
+  const errors = (report.errors || []).map(({ file, line, message }) =>
+    `::error file=${escapeGitHubProperty(file)}${line ? ',line=' + line : ''}::${escapeGitHubMessage(message)}`);
+  return (report.items || [])
     .map((item) => {
       const props = [`file=${escapeGitHubProperty(item.file)}`];
       if (item.line) {
@@ -293,7 +308,7 @@ function formatGitHubAnnotations(report) {
       );
       return `::warning ${props.join(',')}::${msg}`;
     })
-    .join('\n');
+    .concat(errors).join('\n');
 }
 
 function formatSarif(report) {
@@ -341,6 +356,20 @@ function formatSarif(report) {
     };
   });
 
+  if (report?.errors?.length) {
+    const ruleId = 'janos/invalid-yaml';
+    rulesMap.set(ruleId, { id: ruleId, shortDescription: { text: 'Invalid manifest YAML' } });
+    for (const { file, line, message } of report.errors) {
+      results.push({
+        ruleId, level: 'error', message: { text: message },
+        locations: [{ physicalLocation: {
+          artifactLocation: { uri: file.replace(/\\/g, '/') },
+          ...(line && { region: { startLine: line } }),
+        } }],
+      });
+    }
+  }
+
   const sarif = {
     $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
     version: '2.1.0',
@@ -380,6 +409,7 @@ function formatReport(report, format = 'table') {
 }
 
 function shouldFailAudit(report, options = {}) {
+  if (report?.errors?.length) return true;
   if (!report || !Array.isArray(report.items) || report.items.length === 0) {
     return false;
   }

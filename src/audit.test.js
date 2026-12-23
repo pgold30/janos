@@ -286,3 +286,28 @@ it('gates beta APIs at the published Kubernetes removal versions', () => {
 it('fails an incomplete audit when a source cannot be read', () => {
   assert.throws(() => auditFiles([path.join(__dirname, 'missing-input.yaml')]), /ENOENT/);
 });
+
+it('keeps later findings and reports every broken file without exposing YAML excerpts', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'janos-broken-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const files = ['a.yaml', 'b.yaml', 'c.yaml'].map(name => path.join(dir, name));
+  for (const file of files.slice(0, 2)) fs.writeFileSync(file, 'key: one\nkey: PRIVATE_VALUE\n');
+  fs.writeFileSync(files[2], 'apiVersion: batch/v1beta1\nkind: CronJob\n');
+  const report = auditFiles(files);
+  assert.equal(report.filesScanned, 1);
+  assert.equal(report.errors.length, 2);
+  assert.equal(report.items.length, 1);
+  for (const format of ['table', 'markdown', 'json', 'sarif', 'annotations']) {
+    const text = formatReport(report, format);
+    assert.match(text, /CronJob/);
+    assert.match(text, /a\.yaml/);
+    assert.match(text, /b\.yaml/);
+    assert.doesNotMatch(text, /PRIVATE_VALUE/);
+  }
+  assert.match(formatReport(auditFiles(files.slice(0, 2))), /incomplete/);
+  const run = require('node:child_process').spawnSync(process.execPath, [
+    path.join(__dirname, '../bin/janos.js'), '-d', dir, '--audit', '--format', 'json',
+  ], { encoding: 'utf8' });
+  assert.equal(run.status, 1);
+  assert.equal(JSON.parse(run.stdout).errors.length, 2);
+});

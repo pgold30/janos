@@ -20,6 +20,9 @@ outputs:
   skipped-files:
     description: Number of files requiring manual review
     value: ${{ steps.plan.outputs.skipped }}
+  existing-errors:
+    description: Number of unchanged resources with existing schema errors in proposed files
+    value: ${{ steps.plan.outputs.warnings }}
   pull-request-url:
     description: Pull request URL if created or updated
     value: ${{ steps.pr.outputs.pull-request-url }}

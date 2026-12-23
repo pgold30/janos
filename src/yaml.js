@@ -16,6 +16,13 @@
 const fs = require('fs');
 const YAML = require('yaml');
 
+// Parser messages can include manifest excerpts. Only expose the code and position in reports.
+function parseDiagnostic(error) {
+  if (!(error instanceof YAML.YAMLParseError)) return null;
+  const line = error.linePos?.[0]?.line;
+  return { message: `Invalid YAML (${error.code})`, ...(line && { line }) };
+}
+
 function parseDocuments(content) {
   if (typeof content !== 'string') {
     return [];
@@ -83,6 +90,7 @@ function toPlainObject(doc) {
 
 module.exports = {
   parseDocuments,
+  parseDiagnostic,
   resources,
   dumpDocuments,
   readFile,

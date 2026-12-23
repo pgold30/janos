@@ -49,3 +49,19 @@ it('validates changed and unchanged files before writing through the CLI', t => 
   assert.equal(run('--target-version', '1.36').status, 0);
   assert.equal(run('--target-version', '1.36', '--check').status, 0);
 });
+
+it('only tolerates a known schema violation on an identical resource at the same position', () => {
+  const { validateMigrationOffline } = require('./offline');
+  const config = 'apiVersion: v1\nkind: ConfigMap\ndata: 42\n';
+  const before = config + '---\n' + cron.replace('batch/v1', 'batch/v1beta1');
+  const after = config + '---\n' + cron;
+  const check = candidate => validateMigrationOffline(before, candidate, '1.36');
+  assert.equal(check(after).warnings.length, 1);
+  assert.throws(() => validateOffline(after, '1.36'), /ConfigMap/);
+  assert.throws(() => check(after.replace('42', '43')), /ConfigMap/);
+  assert.throws(() => check(after.replace('schedule:', 'typo:')), /CronJob/);
+  assert.throws(() => check(cron + '---\n' + config), /ConfigMap/);
+  assert.throws(() => check(cron), /number of resources/);
+  const unknown = 'apiVersion: vendor.io/v1\nkind: Widget\n---\n';
+  assert.throws(() => validateMigrationOffline(unknown + before, unknown + after, '1.36'), /no offline schema/);
+});

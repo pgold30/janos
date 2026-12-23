@@ -1018,7 +1018,7 @@ function main(argv, overrides = {}) {
       } catch {}
     }
 
-    if (args.check && audit.shouldFailAudit(report, args)) {
+    if (report.errors?.length || (args.check && audit.shouldFailAudit(report, args))) {
       process.exitCode = 1;
     }
     return;
