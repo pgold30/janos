@@ -30,7 +30,8 @@ If you experience any issues or wish to report a Code of Conduct violation, plea
    ```
 3. Add your changes with corresponding automated tests in `src/*.spec.js` or `src/*.test.js`.
 4. Ensure all tests pass (`npm test`).
-5. Open a Pull Request with a descriptive summary of your changes.
+5. Sign off each commit with `git commit -s` if you can certify the [Developer Certificate of Origin](https://developercertificate.org/).
+6. Open a pull request with a short summary, a before-and-after example and the checks you ran. For migration changes, run `node scripts/check-real-manifests.js` with network access to test against pinned public manifests.
 
 ---
 

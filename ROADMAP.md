@@ -16,11 +16,4 @@ Pluto and Kube No Trouble have specialized collectors for Helm release history a
 2. **Independent component versions.** Follow [Pluto’s component targets](https://pluto.docs.fairwinds.com/advanced/). Separate installed Gateway and operator versions from the Kubernetes target. Until then, CRD thresholds can produce false positives.
 3. **Broader cluster evidence.** Janos now decodes deployed Helm v3 release Secrets (`--cluster --helm-releases`) and queries expanded resource kinds in addition to `kubectl.kubernetes.io/last-applied-configuration` annotations. Next: support dynamic API discovery (`kubectl api-resources`) and Helm v2/ConfigMap storage backends where needed.
 4. **GitOps inputs and Gateway depth.** First-class Kustomize (`--kustomize` / `-k`), rendered Helm (`--chart`), and SARIF 2.1.0 (`--format sarif`) reporting are now supported. Gateway conversion isolates multi-host `HTTPRoute`s, generates per-host TLS listeners, parses `permanent-redirect` URLs, and warns on untranslatable annotations. Continue keeping a clear handoff to ingress2gateway for provider-specific behavior.
-5. **Adoption proof.** [`@pgold30/janos@2.4.0`](https://www.npmjs.com/package/@pgold30/janos) is published; npm rejected the unscoped `janos` name as too similar to an existing package. A fresh `npm exec` installation, the tagged pre-commit hooks, GitHub CI, and the tagged container build passed. Extend the [fixture gallery](examples/README.md) with stable JSON examples of partial audits and existing schema warnings. Pin action dependencies and keep the [release process](RELEASING.md) current.
-
-## What would persuade users
-
-- A five-minute example with real legacy manifests: audit, dry-run diff, migration, and `--check` in CI.
-- A published support matrix distinguishing automatic conversion, manual review, and audit-only detection for each API version and Kubernetes target.
-- Tests showing that comments outside changed YAML nodes survive, unsupported fields are not silently discarded, and ambiguous security settings stop automatic conversion.
-- Honest comparisons: Janos edits GitOps source files; specialist tools remain preferable for live Helm history and provider-specific Gateway behavior.
+5. **Release evidence.** Keep the [field suite](scripts/check-real-manifests.js), [live admission checks](.github/workflows/live.yml) and [release process](RELEASING.md) reproducible. Track how many edited resources validate, how many files retain unrelated problems and how often the bot opens a duplicate PR.

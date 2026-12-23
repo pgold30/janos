@@ -27,4 +27,4 @@ To check a migrated manifest against **your target cluster** without persisting 
 kubectl --context YOUR_CONTEXT apply --dry-run=server --validate=strict -f examples/cronjob/migrated.yaml
 ```
 
-Server dry-run exercises the API server and admission chain; success depends on the cluster version, permissions, and admission configuration. It was not run as part of the repository tests. For complex resources such as CRDs and webhooks, validate in a disposable test cluster with their dependencies before applying them in production. See the [Kubernetes `kubectl apply` reference](https://kubernetes.io/docs/reference/kubectl/generated/kubectl_apply/).
+Server dry-run exercises the API server and admission chain; success depends on the cluster version, permissions, and admission configuration. The [live test workflow](../.github/workflows/live.yml) checks admission on Kubernetes 1.34, 1.35 and 1.36. For complex resources such as CRDs and webhooks, validate in a disposable test cluster with their dependencies before applying them in production. See the [Kubernetes `kubectl apply` reference](https://kubernetes.io/docs/reference/kubectl/generated/kubectl_apply/).

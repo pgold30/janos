@@ -1,27 +1,120 @@
 <div align="center">
 
-<img src="assets/logo.png" alt="Janos Logo" width="220" />
+<img src="assets/logo.png" alt="Janos" width="160" />
 
 # Janos
 
 **Turn Kubernetes API upgrades into reviewable pull requests**
 
-[Automated PRs](#automated-upgrade-pull-requests) · [Offline validation](#validate-offline) · [npm package](https://www.npmjs.com/package/@pgold30/janos) · [Before/after examples](examples/README.md)
-
-*Audit deprecated Kubernetes APIs in manifests or live clusters, upgrade supported manifests, and generate Gateway API resources from Ingress definitions. Review the diff before applying a migration.*
+[Quick start](#quick-start) · [Real diffs](#what-changes-in-git) · [Compare tools](#which-tool-should-i-use) · [Automated PRs](#automated-upgrade-pull-requests) · [Offline validation](#validate-offline)
 
 [![CI](https://github.com/pgold30/janos/actions/workflows/ci.yml/badge.svg)](https://github.com/pgold30/janos/actions/workflows/ci.yml)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D18.0.0-brightgreen.svg)](https://nodejs.org/)
+[![Live Kubernetes](https://github.com/pgold30/janos/actions/workflows/live.yml/badge.svg)](https://github.com/pgold30/janos/actions/workflows/live.yml)
+[![npm](https://img.shields.io/npm/v/@pgold30/janos)](https://www.npmjs.com/package/@pgold30/janos)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE.md)
-[![Contributor Covenant](https://img.shields.io/badge/Contributor%20Covenant-v2.1-ff69b4.svg)](CODE_OF_CONDUCT.md)
 
 </div>
 
----
+When your cluster upgrade is blocked by deprecated APIs, someone still has to change the YAML in Git. Janos finds affected resources, edits the supported ones and explains which decisions need a human. Run it locally or let GitHub Actions open a PR for your team to review.
 
-## Try a migration without a cluster
+## Quick start
 
-Janos helps platform teams turn a Kubernetes upgrade into a reviewable Git change. Start with a directory of plain YAML. See which resources Janos can edit, which need a decision, and what the patch will look like.
+With Node.js 18 or newer, try these two read-only commands in a repository with manifests under `./k8s`.
+
+```sh
+npm install --global @pgold30/janos@3.1.0
+janos --audit -d ./k8s --target-version 1.36
+janos --diff -d ./k8s --target-version 1.36 --validate-offline
+```
+
+Choose your target version. The audit labels each finding **MIGRATE**, **MANUAL** or **DEFER**. For a reviewed local migration, replace `--diff` with `--interactive`. A plain `janos -d ./k8s` writes changes in place and attempts all supported migrations.
+
+**Try the included example.** Run `npm ci` in a checkout, then `node bin/janos.js --diff -d examples/hpa --target-version 1.36 --validate-offline`. No cluster credentials are needed.
+
+## What changes in Git
+
+### A Deployment from Sock Shop
+
+Janos opened a PR against a private copy of [these historical Sock Shop manifests](https://github.com/microservices-demo/microservices-demo/tree/9fc41a293ad86cdfaf46abf991cd24b04cf7c238/deploy/kubernetes/manifests). This is the actual [front-end Deployment](https://github.com/microservices-demo/microservices-demo/blob/9fc41a293ad86cdfaf46abf991cd24b04cf7c238/deploy/kubernetes/manifests/front-end-dep.yaml) patch. The new selector comes from the existing pod labels. The container configuration stays intact.
+
+```diff
+@@ -1,10 +1,13 @@
+ ---
+-apiVersion: extensions/v1beta1
++apiVersion: apps/v1
+ kind: Deployment
+ metadata:
+   name: front-end
+   namespace: sock-shop
+ spec:
++  selector:
++    matchLabels:
++      name: front-end
+   replicas: 1
+   template:
+     metadata:
+@@ -46,4 +49,4 @@ spec:
+           initialDelaySeconds: 30
+           periodSeconds: 3
+       nodeSelector:
+-        beta.kubernetes.io/os: linux
++        kubernetes.io/os: linux
+```
+
+The first implementation produced 933 added and deleted lines across 18 files, mostly from reformatting. The final patch had **98 additions and 37 deletions** for the same 18 Deployments. Running the Action again left the existing PR unchanged.
+
+### A HorizontalPodAutoscaler
+
+Changing the API version alone leaves the CPU target in the old layout. The [tested HPA example](examples/hpa/legacy.yaml) keeps the 70% target and moves it into the structure expected by `autoscaling/v2`.
+
+```diff
+@@ -1,4 +1,4 @@
+-apiVersion: autoscaling/v2beta1
++apiVersion: autoscaling/v2
+ kind: HorizontalPodAutoscaler
+ metadata:
+   name: web
+@@ -13,4 +13,6 @@ spec:
+     - type: Resource
+       resource:
+         name: cpu
+-        targetAverageUtilization: 70
++        target:
++          type: Utilization
++          averageUtilization: 70
+```
+
+### When Janos stops
+
+An empty `spec.selector: {}` in a `policy/v1beta1` PodDisruptionBudget selects zero pods. In `policy/v1` it selects every pod in the namespace. Janos flags the resource for manual review and leaves it unchanged. The PR workflow sets aside the whole file. See the [Kubernetes migration guide](https://kubernetes.io/docs/reference/using-api/deprecation-guide/#poddisruptionbudget-v125).
+
+## Which tool should I use?
+
+**Choose Janos when you own the YAML in Git and want a patch your team can review.** For other tasks, these tools fit different parts of an upgrade.
+
+| Tool | Best fit | What you get | Where Janos fits |
+| --- | --- | --- | --- |
+| **Janos** | Upgrade Git-tracked manifests for a Kubernetes target | Local diff, in-place edits or a validated GitHub PR | Built-in rules can change fields and API versions. Ambiguous changes go to review. |
+| [Pluto](https://pluto.docs.fairwinds.com/advanced/) | Check deprecations against independent component versions | Findings for configured targets | Use Pluto for component-specific checks and Janos to edit supported source files. |
+| [Kube No Trouble](https://github.com/doitintl/kube-no-trouble) | Investigate deployed resources and Helm release evidence | A cluster deprecation inventory | Locate the owning repository, then use Janos to propose the source change. |
+| [Kubeconform](https://github.com/yannh/kubeconform#overriding-schemas-location) | Validate manifests against custom or remote schemas | Schema validation results | Janos bundles Kubernetes 1.34–1.36 schemas. Use Kubeconform for additional CRD schemas. |
+| [kubectl convert](https://kubernetes.io/docs/reference/using-api/deprecation-guide/#migrate-to-non-deprecated-apis) | Convert an object to a specified API version | Converted manifest output | Janos scans a directory, groups changes for review and checks pending work in CI. |
+| [ingress2gateway](https://github.com/kubernetes-sigs/ingress2gateway) | Translate controller-specific Ingress features | Gateway API resources and translation diagnostics | Janos generates starter routes. Use a provider-aware conversion for controller-specific behavior. |
+| [Helm mapkubeapis](https://github.com/helm/helm-mapkubeapis) | Repair stored Helm release metadata | Updated Helm release history | Janos can audit rendered charts and edit some literal template versions. It does not repair release history. |
+
+Janos uses one Kubernetes target. Gateway API and ecosystem CRDs have independent release schedules, so check the versions installed in your cluster. The PR Action works on tracked plain YAML. Render Helm templates and Kustomize overlays separately when you need to inspect their final output.
+
+## Evidence and limits
+
+| Test | Result | What it establishes |
+| --- | --- | --- |
+| [Five public repositories](scripts/check-real-manifests.js) | 296 files, 22 edited resources, zero second-run edits | All 22 changed resources passed offline checks. Four files retained unrelated ConfigMap errors. Five malformed files were reported. |
+| Sock Shop GitHub Action | One PR, 18 changed files, zero duplicate PRs | The bot created and refreshed a PR on an isolated copy. No upstream project was changed. |
+| [Live Kubernetes matrix](https://github.com/pgold30/janos/actions/runs/51381890793) | Kubernetes 1.34, 1.35 and 1.36 | Each API server accepted 37 resources in dry-run and rejected an invalid CronJob. A separate smoke Deployment rolled out successfully. |
+
+The historical Sock Shop images were never run. Check your own admission policies and workload behavior before deploying. [Reproduce the field test](#reproduce-the-field-test) or [inspect the live checks](#live-kubernetes-checks).
+
+## Read the audit report
 
 From a checkout of this branch with Node.js 18 or newer, run the following commands. The examples stay unchanged.
 
@@ -114,19 +207,9 @@ Create the required namespaces before validating a multi-file application. A ser
 
 For legacy workloads moving to `apps/v1`, Janos also upgrades `beta.kubernetes.io/os` and `beta.kubernetes.io/arch` in the pod template's node selector. Conflicting old and new values require review. For simple workloads, Janos verifies that a focused text edit produces exactly the planned YAML values before using it.
 
-## Where Janos fits
+## CLI workflows
 
-| If you need to… | Start with |
-| --- | --- |
-| Change Git-tracked YAML, review diffs, and block unresolved migrations in CI | Janos. It keeps comments on unchanged nodes and handles resources inside a Kubernetes `List`. Replaced sections can lose formatting or comments. |
-| Audit independent component versions | [Pluto](https://pluto.docs.fairwinds.com/advanced/). Janos uses one target. Its Gateway and ecosystem thresholds are heuristics. Check the CRDs installed on your cluster. |
-| Investigate deployed resources and Helm release evidence | [Kube No Trouble](https://github.com/doitintl/kube-no-trouble). Janos also reports how many original manifests it could recover. |
-| Convert an object to a specified API version | [kubectl convert](https://kubernetes.io/docs/reference/using-api/deprecation-guide/). |
-| Translate controller-specific Ingress annotations and CRDs | [ingress2gateway](https://github.com/kubernetes-sigs/ingress2gateway). Janos generates starter routes. |
-
-## Installation
-
-The examples below use `janos` for the CLI in this checkout. Run `npm link` from the repository root after `npm ci`, or substitute `node bin/janos.js` for `janos`. Check the [published npm version](https://www.npmjs.com/package/@pgold30/janos) before installing globally. The registry may lag this branch, including the read-only behavior of `--diff`. Use `--dry-run --diff` with older releases.
+The commands below use the installed CLI. For a one-off run, use `npm exec --yes --package=@pgold30/janos@3.1.0 -- janos --audit -d ./k8s`. From source, run `npm ci` and substitute `node bin/janos.js` for `janos`.
 
 ### 1. Audit for Deprecated APIs (Read-Only)
 Find out what will break in your repository or running cluster without changing a single file:
@@ -319,7 +402,7 @@ jobs:
           check: 'true'
           target-version: '1.25'
 ```
-*Janos emits GitHub Actions warning annotations with line numbers and writes markdown reports to the job summary. Pass `args: '--audit --format sarif --output-file janos.sarif'` to upload findings to GitHub Code Scanning. The action installs its Node dependency when it runs. `args` accepts whitespace-separated flags and values; paths with spaces belong in the dedicated `path`, `chart`, `kustomize`, or `values` inputs.*
+*Janos emits GitHub Actions warning annotations with line numbers and writes markdown reports to the job summary. Pass `args: '--audit --format sarif --output-file janos.sarif'` to generate a report for a separate code-scanning upload step. The Action installs its Node dependencies when it runs. `args` accepts whitespace-separated flags and values; paths with spaces belong in the dedicated `path`, `chart`, `kustomize`, or `values` inputs.*
 
 ### 4. 🪝 Pre-commit Hook Integration
 Block deprecated manifests from ever being committed to git. Add to `.pre-commit-config.yaml`:
@@ -350,13 +433,13 @@ janos --audit -d ./k8s --format markdown --output-file audit-report.md
 ```
 
 ### 6. 🐳 Docker (`ghcr.io`)
-For CI runners without Node.js:
+For CI runners without Node.js, use the [release container](https://github.com/pgold30/janos/pkgs/container/janos).
 ```sh
 # Audit manifests from container (mount local directory):
-docker run --rm -v $(pwd)/k8s:/var/janos ghcr.io/pgold30/janos:3.0.0 --audit -d /var/janos
+docker run --rm -v $(pwd)/k8s:/var/janos ghcr.io/pgold30/janos:3.1.0 --audit -d /var/janos
 
 # Audit running cluster from container (mount kubeconfig):
-docker run --rm -v ~/.kube:/home/node/.kube:ro ghcr.io/pgold30/janos:3.0.0 --cluster --audit
+docker run --rm -v ~/.kube:/home/node/.kube:ro ghcr.io/pgold30/janos:3.1.0 --cluster --audit
 ```
 
 ---
