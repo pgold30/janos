@@ -83,7 +83,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           persist-credentials: false
-      - uses: pgold30/janos/upgrade-pr@e272693b4cd11876b4aa90e08dcc7985f20b0c03
+      - uses: pgold30/janos/upgrade-pr@b7ed35680f1b1b32c70a5a89f05a4fb2337204ab
         with:
           path: deploy/k8s
           target-version: '1.36'
@@ -105,6 +105,14 @@ Write mode only runs on scheduled or manual default-branch events. Keep the writ
 From a checkout with dependencies installed, run `node scripts/check-real-manifests.js`. This optional test uses Git and network access to fetch [five pinned public repositories](scripts/check-real-manifests.js) into disposable directories. It checks the Kubernetes 1.36 audit, PR preview, actual local edits and repeat runs. It never pushes to those repositories.
 
 Across 296 YAML files, the test expects 22 validated resource edits. Eighteen edited files pass whole-file checks. Four ingress-nginx files retain an existing ConfigMap issue. The audit reports five malformed files in the Kubernetes examples archive. No second run should produce edits. These checks do not test cluster admission or deployment.
+
+## Live Kubernetes checks
+
+The [admission and rollout workflow](.github/workflows/live.yml) starts independent kind clusters for Kubernetes 1.34, 1.35 and 1.36. It migrates 18 Deployments in a [pinned Sock Shop snapshot](https://github.com/microservices-demo/microservices-demo/tree/9fc41a293ad86cdfaf46abf991cd24b04cf7c238/deploy/kubernetes/manifests), checks all 37 resources by server dry-run and verifies that a rejected CronJob leaves the source untouched. Only a separate smoke Deployment runs, using the cluster's preloaded pause image.
+
+Create the required namespaces before validating a multi-file application. A server dry-run of a Namespace does not create it for the next request. The summary counts offline checks, server dry-runs and file failures separately.
+
+For legacy workloads moving to `apps/v1`, Janos also upgrades `beta.kubernetes.io/os` and `beta.kubernetes.io/arch` in the pod template's node selector. Conflicting old and new values require review. For simple workloads, Janos verifies that a focused text edit produces exactly the planned YAML values before using it.
 
 ## Where Janos fits
 
@@ -304,7 +312,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Audit Kubernetes Manifests
-        uses: pgold30/janos@v3.0.0
+        uses: pgold30/janos@b7ed35680f1b1b32c70a5a89f05a4fb2337204ab
         with:
           path: './k8s'
           args: '--audit --format markdown'
@@ -318,7 +326,7 @@ Block deprecated manifests from ever being committed to git. Add to `.pre-commit
 ```yaml
 repos:
   - repo: https://github.com/pgold30/janos
-    rev: v3.0.0
+    rev: b7ed35680f1b1b32c70a5a89f05a4fb2337204ab
     hooks:
       - id: janos-audit     # Read-only verification before commit
       # - id: janos-migrate # Or auto-migrate in-place before commit
