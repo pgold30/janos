@@ -261,3 +261,28 @@ metadata:
     assert.ok(out.includes('%0A'));
   });
 });
+
+it('gates beta APIs at the published Kubernetes removal versions', () => {
+  for (const [kind, api, minor, action] of [
+    ['SelfSubjectReview', 'authentication.k8s.io/v1beta1', 33, 'MIGRATE'],
+    ['VolumeAttributesClass', 'storage.k8s.io/v1beta1', 37, 'MIGRATE'],
+    ['ResourceClaim', 'resource.k8s.io/v1beta1', 38, 'MANUAL'],
+    ['ResourceClaimTemplate', 'resource.k8s.io/v1beta2', 39, 'MANUAL'],
+    ['DeviceClass', 'resource.k8s.io/v1beta2', 39, 'MIGRATE'],
+    ['ResourceSlice', 'resource.k8s.io/v1beta2', 39, 'MANUAL'],
+  ]) {
+    const raw = `apiVersion: ${api}\nkind: ${kind}\n`;
+    const finding = targetVersion => auditContent(raw, 'test.yaml', { targetVersion }).items[0];
+    const before = finding(`1.${minor - 1}`);
+    assert.equal(before.status, 'DEPRECATED');
+    assert.equal(before.action, 'DEFER');
+    const due = finding(`1.${minor}`);
+    assert.equal(due.status, 'REMOVED');
+    assert.equal(due.action, action);
+    if (action === 'MANUAL') assert.match(due.reason, /device schema/);
+  }
+});
+
+it('fails an incomplete audit when a source cannot be read', () => {
+  assert.throws(() => auditFiles([path.join(__dirname, 'missing-input.yaml')]), /ENOENT/);
+});

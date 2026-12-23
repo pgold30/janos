@@ -17,6 +17,7 @@ const fs = require('fs');
 const path = require('path');
 
 const yaml = require('./yaml');
+const { validateOffline, schemaVersion } = require('./offline');
 const migration = require('./migration');
 const cli = require('./cli');
 const audit = require('./audit');
@@ -87,12 +88,7 @@ function findYamlFiles(targetDir, options = {}) {
   const ignorePatterns = loadIgnorePatterns(targetDir, options.ignore);
 
   function walk(current) {
-    let entries;
-    try {
-      entries = fs.readdirSync(current, { withFileTypes: true });
-    } catch {
-      return;
-    }
+    const entries = fs.readdirSync(current, { withFileTypes: true });
 
     for (const entry of entries) {
       if (entry.name.startsWith('.') && entry.name !== '.janosignore') {
@@ -202,6 +198,10 @@ function convertFile(filePath, options = {}) {
   try {
     const originalContent = fs.readFileSync(filePath, 'utf8');
 
+    if ((options.validate || options.validateOffline) && (options.ingressToGateway || helm.isHelmTemplate(originalContent) || filePath.endsWith('.tpl'))) {
+      throw new Error('Validation requires plain YAML migration. Render templates or validate generated Gateway resources separately.');
+    }
+
     // If file contains Go template directives {{ ... }}, use Helm template migrator
     if (helm.isHelmTemplate(originalContent)) {
       const res = helm.migrateHelmTemplate(originalContent, options);
@@ -298,16 +298,20 @@ function convertFile(filePath, options = {}) {
     const changed = hasMigrationChanges(events);
     const newContent = changed ? yaml.dumpDocuments(migratedDocs) : originalContent;
 
+    if (options.validateOffline && needsManualMigration(events)) {
+      throw new Error(events.filter(event => event.type === 'manual').map(event => event.message).join('\n'));
+    }
+    if (options.validateOffline) {
+      const count = validateOffline(newContent, options.targetVersion);
+      events.push({ type: 'validated', message: `Offline schema validation passed for ${count} resource(s)` });
+    }
+
     if (changed) {
       if (options.diff && !options.interactive) {
         const diff = createUnifiedDiff(originalContent, newContent, filePath);
         if (diff) {
           console.log(diff + '\n');
         }
-      }
-
-      if (!options.dryRun && !options.check && !options.interactive) {
-        fs.writeFileSync(filePath, newContent, 'utf8');
       }
 
       if (options.validate) {
@@ -323,6 +327,10 @@ function convertFile(filePath, options = {}) {
           };
         }
         events.push({ type: 'validated', message: 'Server dry-run validation passed (kubectl apply --dry-run=server)' });
+      }
+
+      if (!options.dryRun && !options.check && !options.interactive) {
+        fs.writeFileSync(filePath, newContent, 'utf8');
       }
     }
 
@@ -898,6 +906,22 @@ function main(argv, overrides = {}) {
     return;
   }
 
+  if (args.validateOffline) {
+    try {
+      schemaVersion(args.targetVersion);
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+      return;
+    }
+  }
+
+  if ((args.validate || args.validateOffline) && (args.audit || args.stdin || args.chart || args.kustomize || args.cluster || args.ingressToGateway)) {
+    console.error('Validation is supported only for plain YAML migration with -f or -d.');
+    process.exitCode = 1;
+    return;
+  }
+
   // 1. STDIN Mode
   if (args.stdin) {
     handleStdin(args);
@@ -943,7 +967,13 @@ function main(argv, overrides = {}) {
       process.exitCode = 1;
       return;
     }
-    filesToProcess = findYamlFiles(args.dir, { ignore: args.ignore });
+    try {
+      filesToProcess = findYamlFiles(args.dir, { ignore: args.ignore });
+    } catch (err) {
+      console.error(`Cannot scan directory: ${err.message}`);
+      process.exitCode = 1;
+      return;
+    }
   }
 
   if (filesToProcess.length === 0) {
@@ -1006,6 +1036,7 @@ function main(argv, overrides = {}) {
 
   let changedCount = 0;
   let manualCount = 0;
+  let validatedFiles = 0;
   const warnings = [];
   let applyAll = false;
   let aborted = false;
@@ -1021,6 +1052,7 @@ function main(argv, overrides = {}) {
       continue;
     }
 
+    if (args.validateOffline && res.events.some(event => event.type === 'validated')) validatedFiles++;
     if (res.events) {
       for (const ev of res.events) {
         if (ev.type === 'warning' || ev.type === 'manual') {
@@ -1116,6 +1148,7 @@ function main(argv, overrides = {}) {
     console.log(`  Files scanned:  ${filesToProcess.length}`);
     console.log(`  Files with changes: ${changedCount}`);
     console.log(`  Manual resources:   ${manualCount}`);
+    if (args.validateOffline) console.log(`  Offline schema checks passed: ${validatedFiles} file(s)`);
   }
 
   if (args.gitBlameIgnore && changedCount > 0 && !args.dryRun && !args.check) {

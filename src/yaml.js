@@ -27,6 +27,23 @@ function parseDocuments(content) {
   return docs;
 }
 
+// Share the original nodes so edits retain the List wrapper, order and comments.
+function* resources(doc) {
+  const node = YAML.isDocument(doc) ? doc.contents : doc;
+  if (YAML.isMap(node) && node.get('kind') === 'List' && YAML.isSeq(node.get('items'))) {
+    for (const item of node.get('items').items) {
+      if (!YAML.isMap(item)) throw new Error('Expected a resource mapping in List.items');
+      const child = new YAML.Document();
+      child.contents = item;
+      yield* resources(child);
+    }
+  } else if (node?.kind === 'List' && Array.isArray(node.items)) {
+    for (const item of node.items) yield* resources(item);
+  } else {
+    yield doc;
+  }
+}
+
 function dumpDocuments(docs) {
   if (!docs || docs.length === 0) return '';
   return docs
@@ -66,6 +83,7 @@ function toPlainObject(doc) {
 
 module.exports = {
   parseDocuments,
+  resources,
   dumpDocuments,
   readFile,
   writeFile,

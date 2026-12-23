@@ -102,6 +102,16 @@ function auditHelmTemplate(content, filePath = 'template.yaml', options = {}) {
   let currentName = 'unnamed';
   let currentApi = null;
   let currentLine = null;
+  let inMetadata = false;
+
+  const needsStructure = new Set([
+    'ResourceClaim', 'ResourceClaimTemplate', 'ResourceSlice',
+    'PodDisruptionBudget', 'EndpointSlice', 'Event', 'PriorityLevelConfiguration',
+    'PodSecurityPolicy', 'HorizontalPodAutoscaler', 'Ingress',
+    'CustomResourceDefinition', 'ValidatingWebhookConfiguration',
+    'MutatingWebhookConfiguration', 'CertificateSigningRequest',
+    'Deployment', 'DaemonSet', 'StatefulSet', 'ReplicaSet',
+  ]);
 
   function flushResource() {
     const resolved = currentKind && currentApi ? resolveMigrationRule(currentKind, currentApi, options) : null;
@@ -113,7 +123,11 @@ function auditHelmTemplate(content, filePath = 'template.yaml', options = {}) {
         : parseVersionNum(LATEST_K8S_VERSION);
       const status = remVer <= targetVer ? 'REMOVED' : 'DEPRECATED';
 
+      const deferred = options.targetVersion && status === 'DEPRECATED';
+      const manual = !deferred && needsStructure.has(currentKind);
       const item = {
+        action: deferred ? 'DEFER' : manual ? 'MANUAL' : 'MIGRATE',
+        ...(manual && { reason: `${currentKind} in an unrendered Helm template needs structural review. Render the chart and migrate the rendered manifest.` }),
         kind: currentKind,
         name: currentName,
         namespace: 'default',
@@ -134,28 +148,30 @@ function auditHelmTemplate(content, filePath = 'template.yaml', options = {}) {
     currentName = 'unnamed';
     currentApi = null;
     currentLine = null;
+    inMetadata = false;
   }
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
 
-    if (/^---\s*$/.test(line)) {
+    if (/^---(?:\s+#.*)?\s*$/.test(line)) {
       flushResource();
       continue;
     }
 
-    const apiMatch = line.match(/^\s*apiVersion:\s*["']?([A-Za-z0-9_./-]+)["']?/);
+    const apiMatch = line.match(/^apiVersion:\s*["']?([A-Za-z0-9_./-]+)["']?\s*(?:#.*)?$/);
     if (apiMatch) {
       currentApi = apiMatch[1].trim();
       currentLine = i + 1;
     }
 
-    const kindMatch = line.match(/^\s*kind:\s*["']?([A-Za-z0-9_-]+)["']?/);
+    const kindMatch = line.match(/^kind:\s*["']?([A-Za-z0-9_-]+)["']?\s*(?:#.*)?$/);
     if (kindMatch) {
       currentKind = normalizeKind(kindMatch[1]);
     }
 
-    const nameMatch = line.match(/^\s*name:\s*["']?([^\s"'{}]+)["']?/);
+    if (/^[A-Za-z]/.test(line)) inMetadata = /^metadata:\s*(?:#.*)?$/.test(line);
+    const nameMatch = inMetadata && line.match(/^\s+name:\s*["']?([^\s"'{}]+)["']?/);
     if (nameMatch) {
       currentName = nameMatch[1];
     }
@@ -177,59 +193,26 @@ function migrateHelmTemplate(content, options = {}) {
   const lines = content.split(/\r?\n/);
   const events = [];
   let changed = false;
-  const needsStructure = new Set([
-    'PodSecurityPolicy', 'HorizontalPodAutoscaler', 'Ingress',
-    'CustomResourceDefinition', 'ValidatingWebhookConfiguration',
-    'MutatingWebhookConfiguration', 'CertificateSigningRequest',
-    'Deployment', 'DaemonSet', 'StatefulSet', 'ReplicaSet',
-  ]);
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const apiMatch = line.match(/^(\s*)apiVersion:\s*["']?([A-Za-z0-9_./-]+)["']?/);
-    if (apiMatch) {
-      const indent = apiMatch[1];
-      const apiVersion = apiMatch[2].trim();
-
-      // Lookahead or lookbehind for kind within +/- 10 lines
-      let kind = null;
-      for (let j = Math.max(0, i - 10); j <= Math.min(lines.length - 1, i + 10); j++) {
-        const km = lines[j].match(/^\s*kind:\s*["']?([A-Za-z0-9_-]+)["']?/);
-        if (km) {
-          kind = normalizeKind(km[1]);
-          break;
-        }
-      }
-
-      const resolved = kind ? resolveMigrationRule(kind, apiVersion, options) : null;
-      if (resolved) {
-        const { rule, removedIn } = resolved;
-        if (options.targetVersion &&
-            parseVersionNum(removedIn) > parseVersionNum(options.targetVersion)) {
-          continue;
-        }
-        if (needsStructure.has(kind)) {
-          events.push({
-            type: 'manual',
-            message: `${kind} in an unrendered Helm template needs structural review; render the chart and migrate the rendered manifest.`,
-          });
-          continue;
-        }
-        const inlineComment = options.annotateInline || options['annotate-inline']
-          ? ` # [janos]: migrated from ${apiVersion}`
-          : '';
-        lines[i] = `${indent}apiVersion: ${rule.target}${inlineComment}`;
-        changed = true;
-        events.push({
-          type: 'migrated',
-          message: `Replace apiVersion for "${kind}" in Helm template: ${apiVersion} -> ${rule.target}`,
-        });
-      }
+  for (const item of auditHelmTemplate(content, 'template.yaml', options)) {
+    if (item.action === 'DEFER') continue;
+    if (item.action === 'MANUAL') {
+      events.push({ type: 'manual', message: item.reason });
+      continue;
     }
+    const i = item.line - 1;
+    lines[i] = lines[i].replace(item.currentApi, () => item.targetApi);
+    if (options.annotateInline || options['annotate-inline']) {
+      lines[i] += ` # [janos]: migrated from ${item.currentApi}`;
+    }
+    changed = true;
+    events.push({
+      type: 'migrated',
+      message: `Replace apiVersion for "${item.kind}" in Helm template: ${item.currentApi} -> ${item.targetApi}`,
+    });
   }
 
   return {
-    content: lines.join('\n'),
+    content: lines.join(content.includes('\r\n') ? '\r\n' : '\n'),
     changed,
     events,
   };

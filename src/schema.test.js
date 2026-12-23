@@ -333,7 +333,18 @@ describe('schema-aware migration', () => {
     assert.equal(output[1].apiVersion, 'admissionregistration.k8s.io/v1');
     assert.equal(output[2].apiVersion, 'authentication.k8s.io/v1');
     assert.equal(output[3].apiVersion, 'storage.k8s.io/v1');
-    assert.equal(output[4].apiVersion, 'resource.k8s.io/v1');
+    assert.equal(output[4].apiVersion, 'resource.k8s.io/v1beta1'); // Device requests need structural review.
     assert.equal(output[5].apiVersion, 'resource.k8s.io/v1');
   });
+});
+
+it('does not invent a selector from a workload name or edit another API group', () => {
+  for (const apiVersion of ['extensions/v1beta1', 'apps/v1', 'custom.example/v1']) {
+    const input = { kind: 'Deployment', apiVersion, metadata: { name: 'api' }, spec: {} };
+    const events = [];
+    migration.parseDocs([input], { reporter: event => events.push(event.type) });
+    assert.equal(input.apiVersion, apiVersion);
+    assert.deepEqual(input.spec, {});
+    assert.deepEqual(events, apiVersion === 'custom.example/v1' ? [] : ['manual']);
+  }
 });

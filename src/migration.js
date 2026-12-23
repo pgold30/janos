@@ -13,6 +13,7 @@
  * limitations under the License.
  */
 
+const { resources } = require('./yaml');
 const { getExtraRules } = require('./config');
 
 function isYamlDoc(obj) {
@@ -84,7 +85,7 @@ function parseVersionNum(vStr) {
   return parseInt(match[1], 10) * 1000 + parseInt(match[2], 10);
 }
 
-const LATEST_K8S_VERSION = '1.35';
+const LATEST_K8S_VERSION = '1.36';
 
 function normalizeKind(kind) {
   if (!kind || typeof kind !== 'string') return kind;
@@ -168,15 +169,16 @@ function getRemovalVersion(kind, apiVersion) {
   }
   if (norm === 'SelfSubjectReview') {
     if (v === 'authentication.k8s.io/v1alpha1') return '1.28';
-    if (v === 'authentication.k8s.io/v1beta1') return '1.32';
+    if (v === 'authentication.k8s.io/v1beta1') return '1.33';
   }
   if (norm === 'VolumeAttributesClass') {
     if (v === 'storage.k8s.io/v1alpha1') return '1.34';
-    if (v === 'storage.k8s.io/v1beta1') return '1.36';
+    if (v === 'storage.k8s.io/v1beta1') return '1.37';
   }
   if (['ResourceClaim', 'ResourceClaimTemplate', 'DeviceClass', 'ResourceSlice'].includes(norm)) {
     if (v === 'resource.k8s.io/v1alpha3') return '1.34';
-    if (v === 'resource.k8s.io/v1beta1') return '1.36';
+    if (v === 'resource.k8s.io/v1beta1') return '1.38';
+    if (v === 'resource.k8s.io/v1beta2') return '1.39';
   }
   if (norm === 'Role' || norm === 'RoleBinding' || norm === 'ClusterRole' || norm === 'ClusterRoleBinding') {
     if (v === 'rbac.authorization.k8s.io/v1alpha1') return '1.17';
@@ -558,7 +560,27 @@ function planCSR(resource) {
   return { updates: [], deletes: [] };
 }
 
+const workloadKinds = new Set(['Deployment', 'DaemonSet', 'StatefulSet', 'ReplicaSet']);
+
+function planSelector(resource, kind) {
+  if (!workloadKinds.has(kind) || getVal(resource, ['spec', 'selector'])) return {};
+  const labels = getVal(resource, ['spec', 'template', 'metadata', 'labels']);
+  if (!labels || typeof labels !== 'object' || Array.isArray(labels) || !Object.keys(labels).length ||
+      Object.values(labels).some(value => typeof value !== 'string')) {
+    return manual('Cannot infer spec.selector. Supply pod template labels and a matching selector.');
+  }
+  return { selector: { matchLabels: { ...labels } } };
+}
+
 function planSchemaMigration(resource, kind, apiVersion) {
+  if (workloadKinds.has(kind) && MIGRATION_RULES[kind].legacy.includes(apiVersion)) {
+    const plan = planSelector(resource, kind);
+    if (plan.error) return plan;
+  }
+  if (['ResourceClaim', 'ResourceClaimTemplate', 'ResourceSlice'].includes(kind) &&
+      apiVersion.startsWith('resource.k8s.io/')) {
+    return manual('Review the resource.k8s.io/v1 device schema and driver compatibility before converting. A version change alone may leave invalid device fields.');
+  }
   if (kind === 'PodSecurityPolicy') {
     return manual('PodSecurityPolicy has no replacement API. Migrate its policy to Pod Security Admission or another admission controller.');
   }
@@ -762,19 +784,19 @@ const MIGRATION_RULES = {
     target: 'storage.k8s.io/v1',
   },
   ResourceClaim: {
-    legacy: ['resource.k8s.io/v1alpha3', 'resource.k8s.io/v1beta1'],
+    legacy: ['resource.k8s.io/v1alpha3', 'resource.k8s.io/v1beta1', 'resource.k8s.io/v1beta2'],
     target: 'resource.k8s.io/v1',
   },
   ResourceClaimTemplate: {
-    legacy: ['resource.k8s.io/v1alpha3', 'resource.k8s.io/v1beta1'],
+    legacy: ['resource.k8s.io/v1alpha3', 'resource.k8s.io/v1beta1', 'resource.k8s.io/v1beta2'],
     target: 'resource.k8s.io/v1',
   },
   DeviceClass: {
-    legacy: ['resource.k8s.io/v1alpha3', 'resource.k8s.io/v1beta1'],
+    legacy: ['resource.k8s.io/v1alpha3', 'resource.k8s.io/v1beta1', 'resource.k8s.io/v1beta2'],
     target: 'resource.k8s.io/v1',
   },
   ResourceSlice: {
-    legacy: ['resource.k8s.io/v1alpha3', 'resource.k8s.io/v1beta1'],
+    legacy: ['resource.k8s.io/v1alpha3', 'resource.k8s.io/v1beta1', 'resource.k8s.io/v1beta2'],
     target: 'resource.k8s.io/v1',
   },
   Gateway: {
@@ -834,20 +856,16 @@ function parseDocs(docs, optionsOrReporter) {
     options = { ...optionsOrReporter };
   }
 
-  return docs
-    .filter((doc) => doc != null)
-    .map((doc) => {
-      const updated = replaceDeprecatedAPIs(doc, options);
-      // Only add spec.selector when the workload is in apps/v1 (migrated or already apps/v1).
-      // Do not mutate legacy workloads that were intentionally skipped by targetVersion gating.
-      const kind = normalizeKind(getVal(updated, 'kind'));
-      const apiVersion = getVal(updated, 'apiVersion');
-      const rule = MIGRATION_RULES[kind];
-      if (options.targetVersion && rule && rule.legacy.includes(apiVersion)) {
-        return updated;
+  const result = docs.filter((doc) => doc != null);
+  for (const doc of result) {
+    for (const resource of resources(doc)) {
+      const updated = replaceDeprecatedAPIs(resource, options);
+      if (getVal(updated, 'apiVersion') === 'apps/v1') {
+        addSpecSelector(updated, options.reporter);
       }
-      return addSpecSelector(updated, options.reporter);
-    });
+    }
+  }
+  return result;
 }
 
 function replaceDeprecatedAPIs(resource, reporterOrOptions, targetVersionArg) {
@@ -940,39 +958,21 @@ function addSpecSelector(resource, reporter) {
   if (!rawKind) return resource;
 
   const kind = normalizeKind(rawKind);
-  const workloadKinds = ['Deployment', 'DaemonSet', 'StatefulSet', 'ReplicaSet'];
-
-  if (workloadKinds.includes(kind)) {
-    const selector = getVal(resource, ['spec', 'selector']);
-    if (!selector) {
-      const name = getVal(resource, ['metadata', 'name']) || 'unnamed';
-      if (reporter) {
-        reporter({
-          type: 'selector',
-          kind,
-          name,
-          message: `Adding spec.selector to "${kind}" - "${name}"`,
-        });
-      } else {
-        console.log(`Adding spec.selector to "${kind}" - "${name}"`);
-      }
-
-      const templateLabels = getVal(resource, ['spec', 'template', 'metadata', 'labels']);
-      let newSelector;
-      if (templateLabels && typeof templateLabels === 'object' && Object.keys(templateLabels).length > 0) {
-        newSelector = { matchLabels: { ...templateLabels } };
-      } else {
-        newSelector = { matchLabels: { app: name } };
-      }
-      setVal(resource, ['spec', 'selector'], newSelector);
-    }
-  }
+  const { selector, error } = planSelector(resource, kind);
+  if (!selector && !error) return resource;
+  const name = getVal(resource, ['metadata', 'name']) || 'unnamed';
+  const message = error ? `${kind} "${name}": ${error}` : `Adding spec.selector to "${kind}" - "${name}"`;
+  if (reporter) reporter({ type: error ? 'manual' : 'selector', kind, name, message });
+  else if (error) console.warn(message);
+  else console.log(message);
+  if (selector) setVal(resource, ['spec', 'selector'], selector);
 
   return resource;
 }
 
 module.exports = {
   parseDocs,
+  planSchemaMigration,
   replaceDeprecatedAPIs,
   addSpecSelector,
   normalizeKind,

@@ -243,9 +243,18 @@ spec:
       assert.ok(okRes.events.some((e) => e.type === 'validated'));
 
       cluster.validateManifestServerDryRun = () => ({ ok: false, error: 'field is immutable' });
-      const failRes = convertFile(tmpFile, { dryRun: true, validate: true });
+      const before = fs.readFileSync(tmpFile, 'utf8');
+      const failRes = convertFile(tmpFile, { validate: true });
+      assert.equal(fs.readFileSync(tmpFile, 'utf8'), before);
       assert.ok(failRes.error);
       assert.match(failRes.error.message, /Server dry-run validation failed/);
+      cluster.validateManifestServerDryRun = (candidate) => {
+        assert.equal(fs.readFileSync(tmpFile, 'utf8'), before);
+        assert.match(candidate, /batch\/v1\n/);
+        return { ok: true };
+      };
+      assert.equal(convertFile(tmpFile, { validate: true }).error, null);
+      assert.equal(fs.readFileSync(tmpFile, 'utf8'), okRes.newContent);
     } finally {
       cluster.validateManifestServerDryRun = origValidate;
       fs.rmSync(tmpFile, { force: true });

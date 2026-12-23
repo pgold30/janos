@@ -32,3 +32,25 @@ jobs:
           node bin/janos.js --help
           node bin/janos.js --version
           node bin/janos-hook.js audit examples/cronjob/migrated.yaml
+
+  upgrade-preview:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: ./upgrade-pr
+        id: preview
+        with:
+          path: examples
+          target-version: '1.36'
+      - name: Verify the plan and clean working tree
+        env:
+          CHANGED: ${{ steps.preview.outputs.changed-files }}
+          SKIPPED: ${{ steps.preview.outputs.skipped-files }}
+        run: |
+          test "$CHANGED" = 2
+          test "$SKIPPED" = 2
+          git diff --exit-code

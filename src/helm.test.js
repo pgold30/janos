@@ -172,3 +172,25 @@ spec:
     }
   });
 });
+
+it('matches only literal document-level fields and preserves quotes, comments and CRLF', () => {
+  const input = [
+    '{{- if .Values.enabled }}',
+    'kind: PodDisruptionBudget',
+    'apiVersion: policy/v1beta1',
+    'spec: { selector: {} }',
+    '--- # second document',
+    'apiVersion: "batch/v1beta1" # retained',
+    'kind: CronJob',
+    'spec:',
+    '  reference:',
+    '    kind: Deployment',
+    '    apiVersion: apps/v1beta1',
+    '{{- end }}',
+  ].join('\r\n');
+  const items = helm.auditHelmTemplate(input);
+  assert.deepEqual(items.map(i => i.action), ['MANUAL', 'MIGRATE']);
+  const result = helm.migrateHelmTemplate(input);
+  assert.equal(result.content, input.replace('batch/v1beta1', 'batch/v1'));
+  assert.deepEqual(result.events.map(e => e.type), ['manual', 'migrated']);
+});

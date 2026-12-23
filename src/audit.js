@@ -16,7 +16,7 @@
 const fs = require('fs');
 const path = require('path');
 const yaml = require('./yaml');
-const { normalizeKind, resolveMigrationRule, parseVersionNum, LATEST_K8S_VERSION } = require('./migration');
+const { normalizeKind, planSchemaMigration, resolveMigrationRule, parseVersionNum, LATEST_K8S_VERSION } = require('./migration');
 const { getVersion } = require('./cli');
 
 const helm = require('./helm');
@@ -83,12 +83,9 @@ function auditContent(content, sourceName = 'STDIN', options = {}) {
     return { documentsScanned: 0, items: [] };
   }
 
-  for (const docNode of docs) {
-    const root = toJS(docNode);
-    const isList = Boolean(root && root.kind === 'List' && Array.isArray(root.items));
-    const docLine = isList ? null : getApiVersionLine(docNode, content);
-    const resources = isList ? root.items : [root];
-    for (const doc of resources) {
+  for (const root of docs) {
+    for (const docNode of yaml.resources(root)) {
+      const doc = toJS(docNode);
       if (!doc || typeof doc !== 'object') continue;
       documentsScanned++;
 
@@ -110,7 +107,11 @@ function auditContent(content, sourceName = 'STDIN', options = {}) {
           : parseVersionNum(LATEST_K8S_VERSION);
         const status = remVer <= targetVer ? 'REMOVED' : 'DEPRECATED';
 
+        const deferred = options.targetVersion && status === 'DEPRECATED';
+        const plan = deferred ? {} : planSchemaMigration(doc, kind, apiVersion);
         const item = {
+          action: deferred ? 'DEFER' : plan.error ? 'MANUAL' : 'MIGRATE',
+          ...(plan.error && { reason: plan.error }),
           kind,
           name,
           namespace,
@@ -121,6 +122,7 @@ function auditContent(content, sourceName = 'STDIN', options = {}) {
           file: sourceName,
           warning: rule.warning || null,
         };
+        const docLine = getApiVersionLine(docNode, content);
         if (docLine !== null) {
           item.line = docLine;
         }
@@ -144,13 +146,7 @@ function auditFiles(filePaths, options = {}) {
   let totalDocsScanned = 0;
 
   for (const filePath of filePaths) {
-    let content;
-    try {
-      content = fs.readFileSync(filePath, 'utf8');
-    } catch {
-      continue;
-    }
-
+    const content = fs.readFileSync(filePath, 'utf8');
     const relPath = path.relative(process.cwd(), filePath) || filePath;
     let result;
     try {
@@ -176,7 +172,7 @@ function formatAsciiTable(report) {
     return '✔ No deprecated Kubernetes APIs detected across scanned files.' + coverage;
   }
 
-  const headers = ['Kind', 'Name', 'Current API', 'Target API', 'Removed In', 'Status', 'File'];
+  const headers = ['Kind', 'Name', 'Current API', 'Target API', 'Removed In', 'Status', 'Action', 'File'];
   const rows = report.items.map((i) => [
     i.kind,
     i.name.length > 25 ? i.name.slice(0, 22) + '...' : i.name,
@@ -184,6 +180,7 @@ function formatAsciiTable(report) {
     i.targetApi,
     i.removedIn,
     i.status || 'REMOVED',
+    i.action || '-',
     i.file.length > 30 ? '...' + i.file.slice(-27) : i.file,
   ]);
 
@@ -217,6 +214,9 @@ function formatAsciiTable(report) {
     `Summary: ${report.deprecatedCount} deprecated resource(s) found across ${report.filesScanned} file(s).`,
   ];
 
+  for (const item of report.items) {
+    if (item.reason) lines.push(`  ${item.file}:${item.line || '?'} ${item.kind}/${item.name} — ${item.reason}`);
+  }
   return lines.join('\n') + coverage;
 }
 
@@ -224,6 +224,12 @@ function formatCoverage(report) {
   if (!report.coverage) return '';
   const { resources, original, liveOnly, invalidOriginal } = report.coverage;
   return `\nSource coverage: ${original}/${resources} original manifests; ${liveOnly} served-API only; ${invalidOriginal} invalid stored originals. A served API does not prove which version was applied.`;
+}
+
+function guidance(item) {
+  if (item.reason) return `Manual review: ${item.reason}`;
+  if (item.action === 'DEFER') return 'Deferred for this target.';
+  return `Replace with ${item.targetApi}.`;
 }
 
 function formatMarkdownTable(report) {
@@ -237,14 +243,14 @@ function formatMarkdownTable(report) {
     '',
     `> ⚠️ **${report.deprecatedCount} deprecated API version(s)** detected across **${report.filesScanned}** scanned files.`,
     '',
-    '| Kind | Name | Namespace | Current API | Target API | Removed In | Status | File |',
-    '| :--- | :--- | :--- | :--- | :--- | :---: | :---: | :--- |',
+    '| Kind | Name | Namespace | Current API | Target API | Removed In | Status | File | Action |',
+    '| :--- | :--- | :--- | :--- | :--- | :---: | :---: | :--- | :--- |',
   ];
 
   for (const item of report.items) {
     const statusBadge = item.status === 'REMOVED' ? '🔴 REMOVED' : '🟡 DEPRECATED';
     lines.push(
-      `| ${item.kind} | \`${item.name}\` | \`${item.namespace}\` | \`${item.currentApi}\` | **\`${item.targetApi}\`** | **${item.removedIn}** | ${statusBadge} | \`${item.file}\` |`,
+      `| ${item.kind} | \`${item.name}\` | \`${item.namespace}\` | \`${item.currentApi}\` | **\`${item.targetApi}\`** | **${item.removedIn}** | ${statusBadge} | \`${item.file}\` | ${guidance(item).replace(/\|/g, '&#124;')} |`,
     );
   }
 
@@ -283,7 +289,7 @@ function formatGitHubAnnotations(report) {
       }
       props.push(`title=${escapeGitHubProperty(`Deprecated Kubernetes API (${item.kind})`)}`);
       const msg = escapeGitHubMessage(
-        `${item.kind} "${item.name}" uses deprecated ${item.currentApi} (removed in ${item.removedIn}). Replace with ${item.targetApi}.`,
+        `${item.kind} "${item.name}" uses deprecated ${item.currentApi} (removed in ${item.removedIn}). ${guidance(item)}`,
       );
       return `::warning ${props.join(',')}::${msg}`;
     })
@@ -329,7 +335,7 @@ function formatSarif(report) {
       ruleId,
       level,
       message: {
-        text: `${item.kind} "${item.name}" in namespace "${item.namespace || 'default'}" uses ${item.currentApi} (removed in ${item.removedIn}). Replace with ${item.targetApi}.`,
+        text: `${item.kind} "${item.name}" in namespace "${item.namespace || 'default'}" uses ${item.currentApi} (removed in ${item.removedIn}). ${guidance(item)}`,
       },
       locations: [location],
     };
