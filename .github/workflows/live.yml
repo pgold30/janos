@@ -14,6 +14,7 @@ permissions:
 
 jobs:
   admission:
+    name: Kubernetes ${{ matrix.target }} admission and rollout
     runs-on: ubuntu-latest
     timeout-minutes: 12
     strategy:
@@ -64,6 +65,9 @@ jobs:
           node bin/janos.js -d "$dir" --target-version "$TARGET" --validate-offline --validate | tee "$RUNNER_TEMP/result"
           grep -F 'Server dry-runs passed: 18 file(s)' "$RUNNER_TEMP/result"
           test "$(git -C fixture diff --name-only | wc -l)" -eq 18
+          # Each Deployment should only need API/selector edits, without container reformatting.
+          test "$(git -C fixture diff --numstat | awk '{n += $1 + $2} END {print n}')" -lt 180
+          if grep -r 'beta.kubernetes.io/os:' "$dir"; then exit 1; fi
           node bin/janos.js -d "$dir" --target-version "$TARGET" --validate-offline --check
           kubectl apply --dry-run=server -f "$dir" > "$RUNNER_TEMP/all"
           test "$(wc -l < "$RUNNER_TEMP/all")" -eq 37

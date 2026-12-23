@@ -296,7 +296,7 @@ function convertFile(filePath, options = {}) {
       customRules: options.customRules,
     });
     const changed = hasMigrationChanges(events);
-    const newContent = changed ? yaml.dumpDocuments(migratedDocs) : originalContent;
+    const newContent = changed ? yaml.dumpMigration(migratedDocs, originalContent, options) : originalContent;
 
     if (options.validateOffline && needsManualMigration(events)) {
       throw new Error(events.filter(event => event.type === 'manual').map(event => event.message).join('\n'));
@@ -457,7 +457,7 @@ function handleStdin(args) {
     });
     const changed = hasMigrationChanges(events);
     const needsWork = changed || needsManualMigration(events);
-    const newContent = changed ? yaml.dumpDocuments(migratedDocs) : content;
+    const newContent = changed ? yaml.dumpMigration(migratedDocs, content, args) : content;
     reportManualMigrations(events);
 
     if (args.diff) {

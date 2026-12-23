@@ -374,3 +374,15 @@ it('preserves flush-left sequences and container comments when adding a selector
   assert.ok(output.includes(containers));
   assert.equal(yaml.parseDocuments(output)[0].toJS().spec.selector.matchLabels.app, 'web');
 });
+
+it('keeps mixed container indentation, comments and CRLF in a migration patch', () => {
+  const yaml = require('./yaml');
+  const containers = '      containers:\r\n      - name: app # owner\r\n        ports:\r\n          - containerPort: 8080\r\n';
+  const source = 'apiVersion: extensions/v1beta1 # old\r\nkind: Deployment\r\nspec:\r\n  template:\r\n    metadata: {labels: {app: web}}\r\n    spec:\r\n' +
+    containers + '      nodeSelector:\r\n        beta.kubernetes.io/os: linux # target\r\n';
+  const docs = migration.parseDocs(yaml.parseDocuments(source), { reporter() {} });
+  const result = yaml.dumpMigration(docs, source);
+  assert.ok(result.includes(containers));
+  assert.ok(result.includes('kubernetes.io/os: linux # target\r\n'));
+  assert.deepEqual(yaml.parseDocuments(result)[0].toJS(), docs[0].toJS());
+});
