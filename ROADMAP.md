@@ -1,6 +1,8 @@
 # Janos roadmap
 
-Reviewed 2026-09-24 against the [Kubernetes deprecated API guide](https://kubernetes.io/docs/reference/using-api/deprecation-guide/), [Pluto](https://pluto.docs.fairwinds.com/), [Kube No Trouble](https://github.com/doitintl/kube-no-trouble), and [ingress2gateway](https://github.com/kubernetes-sigs/ingress2gateway). Priorities below are proposals, not claims of current support.
+## Evidence for upgrade rules
+
+Check upstream lifecycle methods when changing removal thresholds. The current beta rules for [SelfSubjectReview](https://github.com/kubernetes/api/blob/v0.35.0/authentication/v1beta1/zz_generated.prerelease-lifecycle.go), [VolumeAttributesClass](https://github.com/kubernetes/api/blob/v0.36.0/storage/v1beta1/zz_generated.prerelease-lifecycle.go), [DRA beta 1](https://github.com/kubernetes/api/blob/v0.36.0/resource/v1beta1/zz_generated.prerelease-lifecycle.go) and [DRA beta 2](https://github.com/kubernetes/api/blob/v0.36.0/resource/v1beta2/zz_generated.prerelease-lifecycle.go) use those published schedules. Future releases can revise them. A removal date alone does not establish schema compatibility.
 
 ## Position
 
@@ -10,10 +12,11 @@ Pluto and Kube No Trouble have specialized collectors for Helm release history a
 
 ## Next priorities
 
-1. **Versioned schema validation and safer rules.** Schema-aware rules now cover CRD structural schemas, Webhooks, CSR, HPA, Ingress regex paths and atomic backend validation, PodDisruptionBudget empty `{}` selector safety, EndpointSlice topology migration, Event `v1` field checks, and PriorityLevelConfiguration `assuredConcurrencyShares` renaming. Next: validate generated manifests against official versioned Kubernetes JSON schemas for supported targets and add an optional server dry-run workflow for users with a test cluster (never requiring a cluster for local migration).
-2. **Broader cluster evidence.** Janos now decodes deployed Helm v3 release Secrets (`--cluster --helm-releases`) and queries expanded resource kinds in addition to `kubectl.kubernetes.io/last-applied-configuration` annotations. Next: support dynamic API discovery (`kubectl api-resources`) and Helm v2/ConfigMap storage backends where needed.
-3. **GitOps inputs and Gateway depth.** First-class Kustomize (`--kustomize` / `-k`), rendered Helm (`--chart`), and SARIF 2.1.0 (`--format sarif`) reporting are now supported. Gateway conversion isolates multi-host `HTTPRoute`s, generates per-host TLS listeners, parses `permanent-redirect` URLs, and warns on untranslatable annotations. Continue keeping a clear handoff to ingress2gateway for provider-specific behavior.
-4. **Adoption proof.** [`@pgold30/janos@2.4.0`](https://www.npmjs.com/package/@pgold30/janos) is published; npm rejected the unscoped `janos` name as too similar to an existing package. A fresh `npm exec` installation, the tagged pre-commit hooks, GitHub CI, and the tagged container build passed. Extend the [fixture gallery](examples/README.md) with stable JSON report examples and comparisons of scan coverage and migration outcomes. Pin action dependencies and keep the [release process](RELEASING.md) current.
+1. **Validate the upgrade workflow on real repositories.** The upgrade Action plans changes in a clean checkout and validates all proposed files before writing. Offline schemas cover Kubernetes 1.34–1.36. Compare their results with server dry-run on disposable clusters, measure false positives on a public fixture corpus, and add explicit support for local CRD schemas.
+2. **Independent component versions.** Follow [Pluto’s component targets](https://pluto.docs.fairwinds.com/advanced/). Separate installed Gateway and operator versions from the Kubernetes target. Until then, CRD thresholds can produce false positives.
+3. **Broader cluster evidence.** Janos now decodes deployed Helm v3 release Secrets (`--cluster --helm-releases`) and queries expanded resource kinds in addition to `kubectl.kubernetes.io/last-applied-configuration` annotations. Next: support dynamic API discovery (`kubectl api-resources`) and Helm v2/ConfigMap storage backends where needed.
+4. **GitOps inputs and Gateway depth.** First-class Kustomize (`--kustomize` / `-k`), rendered Helm (`--chart`), and SARIF 2.1.0 (`--format sarif`) reporting are now supported. Gateway conversion isolates multi-host `HTTPRoute`s, generates per-host TLS listeners, parses `permanent-redirect` URLs, and warns on untranslatable annotations. Continue keeping a clear handoff to ingress2gateway for provider-specific behavior.
+5. **Adoption proof.** [`@pgold30/janos@2.4.0`](https://www.npmjs.com/package/@pgold30/janos) is published; npm rejected the unscoped `janos` name as too similar to an existing package. A fresh `npm exec` installation, the tagged pre-commit hooks, GitHub CI, and the tagged container build passed. Extend the [fixture gallery](examples/README.md) with stable JSON report examples and comparisons of scan coverage and migration outcomes. Pin action dependencies and keep the [release process](RELEASING.md) current.
 
 ## What would persuade users
 
