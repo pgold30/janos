@@ -576,6 +576,22 @@ function planSchemaMigration(resource, kind, apiVersion) {
   if (workloadKinds.has(kind) && MIGRATION_RULES[kind].legacy.includes(apiVersion)) {
     const plan = planSelector(resource, kind);
     if (plan.error) return plan;
+    const base = ['spec', 'template', 'spec', 'nodeSelector'];
+    const labels = getVal(resource, base);
+    const updates = [];
+    const deletes = [];
+    for (const suffix of ['os', 'arch']) {
+      const legacy = 'beta.kubernetes.io/' + suffix;
+      const stable = 'kubernetes.io/' + suffix;
+      if (!labels || !Object.hasOwn(labels, legacy)) continue;
+      if (typeof labels[legacy] !== 'string' ||
+          (Object.hasOwn(labels, stable) && labels[stable] !== labels[legacy])) {
+        return manual(`Review invalid or conflicting nodeSelector keys ${legacy} and ${stable}.`);
+      }
+      updates.push([[...base, stable], labels[legacy]]);
+      deletes.push([...base, legacy]);
+    }
+    return { updates, deletes, nodeLabels: deletes.length };
   }
   if (['ResourceClaim', 'ResourceClaimTemplate', 'ResourceSlice'].includes(kind) &&
       apiVersion.startsWith('resource.k8s.io/')) {
@@ -919,6 +935,7 @@ function replaceDeprecatedAPIs(resource, reporterOrOptions, targetVersionArg) {
         from: apiVersion,
         to: rule.target,
         removedIn: removalVer,
+        ...(plan.nodeLabels && { nodeLabels: plan.nodeLabels }),
         message: `Replace apiVersion for "${kind}" - "${name}" (${apiVersion} -> ${rule.target}) [v${removalVer}]`,
       });
     } else {

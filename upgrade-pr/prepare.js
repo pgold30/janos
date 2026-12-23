@@ -64,6 +64,7 @@ function prepare({ root, directory, target, preview }) {
     }
     const changes = new Set(result.events.filter(e => e.type === 'migrated')
       .map(e => `${e.kind} (${e.from} → ${e.to})`));
+    if (result.events.some(e => e.nodeLabels)) changes.add('update deprecated node selectors');
     if (result.events.some(e => e.type === 'selector')) changes.add('infer workload selector');
     edits.push({ relative, file, content: result.newContent, changes: [...changes].join(', ') });
   }

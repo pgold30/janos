@@ -51,6 +51,22 @@ function* resources(doc) {
   }
 }
 
+// Match the dominant sequence indentation of the original document. New
+// sequences have no source tokens and should not influence the choice.
+function indentSequences(doc) {
+  let balance = 0;
+  YAML.visit(doc, {
+    Pair(_, pair) {
+      const key = pair.key?.srcToken;
+      const value = pair.value?.srcToken;
+      if (key && value?.type === 'block-seq') {
+        balance += value.indent === key.indent ? -1 : 1;
+      }
+    },
+  });
+  return balance >= 0;
+}
+
 function dumpDocuments(docs) {
   if (!docs || docs.length === 0) return '';
   return docs
@@ -58,7 +74,7 @@ function dumpDocuments(docs) {
       if (!doc) return '';
       let str;
       if (YAML.isDocument(doc)) {
-        str = doc.toString();
+        str = doc.toString({ indentSeq: indentSequences(doc) });
       } else {
         str = YAML.stringify(doc);
       }

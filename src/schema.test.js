@@ -348,3 +348,29 @@ it('does not invent a selector from a workload name or edit another API group', 
     assert.deepEqual(events, apiVersion === 'custom.example/v1' ? [] : ['manual']);
   }
 });
+
+it('upgrades beta OS and architecture node selectors and blocks conflicting labels atomically', () => {
+  const deployment = nodeSelector => ({
+    apiVersion: 'extensions/v1beta1', kind: 'Deployment',
+    spec: { template: { metadata: { labels: { app: 'web' } }, spec: { nodeSelector } } },
+  });
+  const { result } = migrate(deployment({
+    'beta.kubernetes.io/os': 'linux', 'beta.kubernetes.io/arch': 'arm64', pool: 'app',
+  }));
+  assert.deepEqual(result.spec.template.spec.nodeSelector, {
+    'kubernetes.io/os': 'linux', 'kubernetes.io/arch': 'arm64', pool: 'app',
+  });
+  const conflict = deployment({ 'beta.kubernetes.io/os': 'linux', 'kubernetes.io/os': 'windows' });
+  const original = JSON.stringify(conflict);
+  assert.equal(migrate(conflict).events[0].type, 'manual');
+  assert.equal(JSON.stringify(conflict), original);
+});
+
+it('preserves flush-left sequences and container comments when adding a selector', () => {
+  const yaml = require('./yaml');
+  const containers = '      containers:\n      - name: frontend # app\n        image: example:v1\n';
+  const input = 'apiVersion: extensions/v1beta1\nkind: Deployment\nspec:\n  template:\n    metadata:\n      labels: {app: web}\n    spec:\n' + containers;
+  const output = yaml.dumpDocuments(migration.parseDocs(yaml.parseDocuments(input), { reporter() {} }));
+  assert.ok(output.includes(containers));
+  assert.equal(yaml.parseDocuments(output)[0].toJS().spec.selector.matchLabels.app, 'web');
+});

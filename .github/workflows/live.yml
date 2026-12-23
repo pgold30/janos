@@ -1,0 +1,104 @@
+name: Live Kubernetes
+on:
+  pull_request:
+    branches: [master, main]
+    paths:
+      - 'src/**'
+      - 'bin/**'
+      - 'package*.json'
+      - '.github/workflows/live.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  admission:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: '1.36'
+            image: kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
+          - target: '1.35'
+            image: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
+          - target: '1.34'
+            image: kindest/node:v1.34.11@sha256:44e222ee2132dab25ff87301682f89eb82c7880ea3a1bf543bfe9708fd08d67d
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - name: Fetch historical Sock Shop manifests
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: microservices-demo/microservices-demo
+          ref: 9fc41a293ad86cdfaf46abf991cd24b04cf7c238
+          sparse-checkout: deploy/kubernetes/manifests
+          persist-credentials: false
+          path: fixture
+      - name: Start isolated API server
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo kind-linux-amd64 https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64
+          echo 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind-linux-amd64' | sha256sum -c -
+          chmod +x kind-linux-amd64
+          ./kind-linux-amd64 create cluster --name janos --image "$IMAGE" --wait 120s
+          kubectl get nodes
+      - name: Check real manifests, failed admission and workload readiness
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          test "$(kubectl config current-context)" = kind-janos
+          for ns in sock-shop zipkin loadtest; do kubectl create namespace "$ns" --save-config; done
+          dir=fixture/deploy/kubernetes/manifests
+          node bin/janos.js -d "$dir" --target-version "$TARGET" --validate-offline --validate | tee "$RUNNER_TEMP/result"
+          grep -F 'Server dry-runs passed: 18 file(s)' "$RUNNER_TEMP/result"
+          test "$(git -C fixture diff --name-only | wc -l)" -eq 18
+          node bin/janos.js -d "$dir" --target-version "$TARGET" --validate-offline --check
+          kubectl apply --dry-run=server -f "$dir" > "$RUNNER_TEMP/all"
+          test "$(wc -l < "$RUNNER_TEMP/all")" -eq 37
+          test -z "$(kubectl get deployments -n sock-shop -o name)"
+
+          # A schema-valid string can still be an invalid schedule.
+          bad="$RUNNER_TEMP/invalid.yaml"
+          sed 's/^  schedule:.*/  schedule: invalid/' examples/cronjob/legacy.yaml > "$bad"
+          cp "$bad" "$bad.original"
+          if node bin/janos.js -f "$bad" --target-version "$TARGET" --validate-offline --validate > "$RUNNER_TEMP/rejected" 2>&1; then exit 1; fi
+          cat "$RUNNER_TEMP/rejected"
+          grep -F 'Server dry-run validation failed' "$RUNNER_TEMP/rejected"
+          grep -F 'Offline schema checks passed: 1 file(s)' "$RUNNER_TEMP/rejected"
+          cmp "$bad" "$bad.original"
+
+          # Only run the cluster's preloaded pause image, never historical app images.
+          image=$(docker exec janos-control-plane crictl images -o json | jq -r '[.images[].repoTags[]? | select(startswith("registry.k8s.io/pause:"))][0]')
+          [[ "$image" == registry.k8s.io/pause:* ]]
+          smoke="$RUNNER_TEMP/smoke.yaml"
+          cat > "$smoke" <<YAML
+          apiVersion: extensions/v1beta1
+          kind: Deployment
+          metadata: {name: janos-smoke}
+          spec:
+            replicas: 1
+            template:
+              metadata: {labels: {app: janos-smoke}}
+              spec:
+                nodeSelector: {beta.kubernetes.io/os: linux}
+                containers:
+                - name: smoke
+                  image: $image
+                  imagePullPolicy: Never
+          YAML
+          node bin/janos.js -f "$smoke" --validate-offline --validate --target-version "$TARGET"
+          kubectl apply -f "$smoke"
+          kubectl rollout status deployment/janos-smoke --timeout=120s
+          node bin/janos.js --cluster --namespace default --audit --check --target-version "$TARGET"

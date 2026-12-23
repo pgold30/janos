@@ -303,7 +303,7 @@ function convertFile(filePath, options = {}) {
     }
     if (options.validateOffline) {
       const count = validateOffline(newContent, options.targetVersion);
-      events.push({ type: 'validated', message: `Offline schema validation passed for ${count} resource(s)` });
+      events.push({ type: 'validated', mode: 'offline', message: `Offline schema validation passed for ${count} resource(s)` });
     }
 
     if (changed) {
@@ -326,7 +326,7 @@ function convertFile(filePath, options = {}) {
             error: new Error(`Server dry-run validation failed: ${validation.error}`),
           };
         }
-        events.push({ type: 'validated', message: 'Server dry-run validation passed (kubectl apply --dry-run=server)' });
+        events.push({ type: 'validated', mode: 'server', message: 'Server dry-run validation passed (kubectl apply --dry-run=server)' });
       }
 
       if (!options.dryRun && !options.check && !options.interactive) {
@@ -1037,6 +1037,8 @@ function main(argv, overrides = {}) {
   let changedCount = 0;
   let manualCount = 0;
   let validatedFiles = 0;
+  let serverValidated = 0;
+  let failedFiles = 0;
   const warnings = [];
   let applyAll = false;
   let aborted = false;
@@ -1044,15 +1046,17 @@ function main(argv, overrides = {}) {
   for (const file of filesToProcess) {
     if (aborted) break;
     const res = convertFile(file, args);
+    if (res.events.some(event => event.mode === 'offline')) validatedFiles++;
+    if (res.events.some(event => event.mode === 'server')) serverValidated++;
 
     if (res.error) {
+      failedFiles++;
       console.error(`\x1b[31m✖ Could not process file:\x1b[0m ${file}`);
       console.error(`  ${res.error.message}`);
       process.exitCode = 1;
       continue;
     }
 
-    if (args.validateOffline && res.events.some(event => event.type === 'validated')) validatedFiles++;
     if (res.events) {
       for (const ev of res.events) {
         if (ev.type === 'warning' || ev.type === 'manual') {
@@ -1149,6 +1153,8 @@ function main(argv, overrides = {}) {
     console.log(`  Files with changes: ${changedCount}`);
     console.log(`  Manual resources:   ${manualCount}`);
     if (args.validateOffline) console.log(`  Offline schema checks passed: ${validatedFiles} file(s)`);
+    if (args.validate) console.log(`  Server dry-runs passed: ${serverValidated} file(s)`);
+    if (failedFiles) console.log(`  Files with errors: ${failedFiles}`);
   }
 
   if (args.gitBlameIgnore && changedCount > 0 && !args.dryRun && !args.check) {
